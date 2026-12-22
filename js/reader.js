@@ -184,6 +184,7 @@ const onSection = ({ detail: { doc } }) => {
     }
     listenForTaps(doc, () => doc.defaultView?.frameElement?.getBoundingClientRect().left ?? 0)
     doc.addEventListener('keydown', onKey)
+    doc.addEventListener('gesturestart', e => e.preventDefault())
 }
 
 /* ---------- position ---------- */

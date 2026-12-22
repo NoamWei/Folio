@@ -576,9 +576,36 @@ class PDFView extends HTMLElement {
         const r = this.getBoundingClientRect()
         const cx = clientX - r.left, cy = clientY - r.top
         const spot = this.#spot(cx, cy)
+        this.#settle(zoom, spot, cx, cy)
+    }
+    // Take on a new zoom, gliding there from whatever is on screen right now.
+    // The page may be past a limit or an edge when the fingers lift; it eases
+    // back instead of jumping.
+    async #settle(zoom, spot, cx, cy) {
+        const rect = () => this.#els.get(spot.page)?.getBoundingClientRect()
+        const before = rect()
+        this.#content.style.transform = ''
         this.zoom = clamp(zoom, 1, MAX_ZOOM)
         this.#layout()
         this.#pin(spot, cx, cy)
+        this.#update()
+        const after = rect()
+        if (before?.width && after?.width && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+            const box = this.#content.getBoundingClientRect()
+            const k = before.width / after.width
+            const x = before.left - box.left - (after.left - box.left) * k
+            const y = before.top - box.top - (after.top - box.top) * k
+            if (Math.abs(k - 1) > .002 || Math.abs(before.left - after.left) + Math.abs(before.top - after.top) > 1) {
+                this.#content.style.transformOrigin = '0 0'
+                const glide = this.#content.animate(
+                    [{ transform: `translate(${x}px,${y}px) scale(${k})` }, { transform: 'none' }],
+                    { duration: 300, easing: 'cubic-bezier(.22,.8,.3,1)' })
+                const slides = this.#slides = [glide]
+                await glide.finished.catch(() => {})
+                if (this.#slides === slides) this.#slides = null
+            }
+        }
+        if (this.#closed || this.#gesture) return
         this.#update(true)
         this.#report()
     }
@@ -608,8 +635,10 @@ class PDFView extends HTMLElement {
             e.preventDefault()
             if (e.touches.length < 2) return
             const [a, b] = e.touches
-            g.k = clamp(Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) / g.distance,
-                .7 / this.zoom, MAX_ZOOM / this.zoom)
+            // past either limit the page keeps following, but with growing resistance
+            const z = this.zoom * Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) / g.distance
+            g.k = (z < 1 ? 1 - .22 * (1 - Math.exp(-1.6 * (1 - z)))
+                : z > MAX_ZOOM ? MAX_ZOOM * (1 + .2 * (1 - Math.exp(-(z / MAX_ZOOM - 1)))) : z) / this.zoom
             g.dx = (a.clientX + b.clientX) / 2 - g.left - g.x
             g.dy = (a.clientY + b.clientY) / 2 - g.top - g.y
             this.#content.style.transformOrigin = `${g.sx + g.x}px ${g.sy + g.y}px`
@@ -629,14 +658,9 @@ class PDFView extends HTMLElement {
         const g = this.#gesture
         if (!g || (g.pinch && e.touches.length > 1)) return
         this.#gesture = null
-        this.#content.style.transform = ''
         if (g.pinch) {
-            this.zoom = clamp(this.zoom * g.k, 1, MAX_ZOOM)
-            if (this.zoom < 1.04) this.zoom = 1
-            this.#layout()
-            this.#pin(g.spot, g.x + g.dx, g.y + g.dy)
-            this.#update(true)
-            this.#report()
+            const zoom = this.zoom * g.k
+            this.#settle(zoom < 1.04 ? 1 : zoom, g.spot, g.x + g.dx, g.y + g.dy)
         } else if (g.swipe && e.type === 'touchend') {
             const dir = g.dx < 0 ? 1 : -1
             const fast = Math.abs(g.dx) / (e.timeStamp - g.time) > .3

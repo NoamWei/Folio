@@ -7,6 +7,9 @@ const standalone = navigator.standalone === true || matchMedia('(display-mode: s
 const iOS = 'standalone' in navigator && navigator.maxTouchPoints > 0
 $('install').hidden = standalone || !iOS
 
+// pinching must never zoom the app itself
+document.addEventListener('gesturestart', e => e.preventDefault())
+
 library.init(reader.open)
 reader.init(library.render)
 look.init()
