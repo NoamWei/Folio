@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline' blob:; img-src 'self' blob: data:; font-src 'self' blob: data:; media-src blob:; connect-src 'self' blob:; frame-src blob:; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>Folio</title>
+<meta name="description" content="A private, offline book reader.">
+<meta name="theme-color" content="#f1f4f3">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Folio">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="icon" href="icons/icon-192.png" type="image/png">
+<link rel="stylesheet" href="css/app.css">
+<script type="module" src="js/app.js"></script>
+</head>
+<body>
+<svg hidden>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="2.6"/></symbol>
+  <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 15V4M8 7.5L12 3.5l4 4M7 11H5.5v9h13v-9H17"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
+</svg>
+
+<main id="library">
+  <header class="lib-head">
+    <h1>Folio</h1>
+    <button id="sort" class="text-btn" aria-label="Sort books">Recent</button>
+    <button id="import" class="icon-btn solid" aria-label="Add books"><svg><use href="#i-plus"/></svg></button>
+  </header>
+  <aside id="install" hidden>
+    <strong>Install Folio before adding books</strong>
+    <p>Tap <svg class="inline"><use href="#i-share"/></svg> Share, then <b>Add to Home Screen</b>, and open Folio from its icon. Books added here in Safari don’t carry over to the installed app.</p>
+  </aside>
+  <section id="continue" hidden></section>
+  <section id="empty" hidden>
+    <div class="empty-art" aria-hidden="true"><i></i><i></i><i></i></div>
+    <h2>Your shelf is empty</h2>
+    <p>Add EPUB or TXT files from the Files app. They stay on this device.</p>
+    <button class="primary" id="import-empty">Add books</button>
+  </section>
+  <section id="grid" aria-label="Books"></section>
+  <p id="offline" role="status"></p>
+</main>
+
+<div id="reader" hidden>
+  <div id="stage"></div>
+  <div id="run-head" aria-hidden="true"></div>
+  <button id="run-foot" aria-label="Change what the footer shows"></button>
+  <button id="next-chapter" class="pill" hidden>Next chapter</button>
+  <div id="loading" hidden><span>Opening…</span></div>
+
+  <header id="bar-top" class="bar" inert>
+    <button id="close-book" class="icon-btn" aria-label="Back to library"><svg><use href="#i-back"/></svg></button>
+    <div id="bar-title"></div>
+    <button id="quick-theme" class="icon-btn" aria-label="Switch between day and night page"><svg><use href="#i-moon"/></svg></button>
+  </header>
+  <footer id="bar-bottom" class="bar" inert>
+    <button id="return" class="pill" hidden></button>
+    <div id="where"><span id="where-chapter"></span><span id="where-percent"></span></div>
+    <input id="seek" type="range" min="0" max="1" step="0.001" aria-label="Position in book">
+    <div class="bar-row">
+      <button id="open-toc" class="bar-btn"><svg><use href="#i-list"/></svg>Contents</button>
+      <button id="open-look" class="bar-btn"><b class="aa">Aa</b>Appearance</button>
+    </div>
+  </footer>
+</div>
+
+<dialog id="toc" class="sheet tall" aria-labelledby="toc-h">
+  <header><h2 id="toc-h">Contents</h2><button class="text-btn" data-close>Done</button></header>
+  <div class="sheet-body" id="toc-list"></div>
+</dialog>
+
+<dialog id="look" class="sheet clear" aria-label="Appearance">
+  <header>
+    <div class="tabs" role="tablist">
+      <button role="tab" data-tab="page">Page</button>
+      <button role="tab" data-tab="text">Text</button>
+      <button role="tab" data-tab="layout">Layout</button>
+    </div>
+    <button class="text-btn" data-close>Done</button>
+  </header>
+  <div class="sheet-body" id="look-body"></div>
+</dialog>
+
+<dialog id="menu" class="sheet" aria-labelledby="menu-h">
+  <header><h2 id="menu-h"></h2><button class="text-btn" data-close>Cancel</button></header>
+  <div class="sheet-body menu-list" id="menu-list"></div>
+</dialog>
+
+<div id="toast" role="status" hidden></div>
+<input id="file" type="file" multiple hidden accept=".epub,.txt,application/epub+zip,text/plain">
+<noscript>Folio needs JavaScript.</noscript>
+</body>
+</html>
