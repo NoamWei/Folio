@@ -100,6 +100,8 @@ class PDFView extends HTMLElement {
     #outline = []
     #run = 0; #painting = false
     #slides = null // running page-turn animations
+    #calm = 0 // when painting may resume after a pinch, as another often follows
+    #quiet = false // whether painting should wait for them
     #dragged = null // how far a swipe had pulled the page when it was let go
     #timer; #resize; #gesture; #closed = false
     #width = 0; #height = 0
@@ -318,6 +320,13 @@ class PDFView extends HTMLElement {
         const { c, s } = this.#dims[i]
         return { t, id: [s, c.x, c.y, c.w, c.h, t.bg, t.fg].join() }
     }
+    // Resolves once nothing is moving. Painting shares the main thread with
+    // touch handling, so doing both at once is what makes a pinch stutter.
+    async #still() {
+        while (!this.#closed && (this.#gesture?.pinch || this.#gesture?.swipe || this.#slides && this.#quiet
+            || performance.now() < this.#calm))
+            await new Promise(r => setTimeout(r, 40))
+    }
     async #paint() {
         if (this.#painting) { this.again = true; return }
         this.#painting = true
@@ -338,8 +347,10 @@ class PDFView extends HTMLElement {
     async #learn(i, page) {
         const before = this.#dims[i]
         this.#sizes[i] ??= await this.#sizeOf(page)
-        if (settings.pdfCrop && this.#boxes[i] === undefined)
+        if (settings.pdfCrop && this.#boxes[i] === undefined) {
+            await this.#still()
             this.#boxes[i] = await findContent(page).catch(() => null)
+        }
         if (!this.#links.has(i)) {
             this.#links.set(i, [])
             page.getAnnotations().then(list => this.#links.set(i, list
@@ -400,12 +411,16 @@ class PDFView extends HTMLElement {
         el.dataset.region = key
     }
     async #render(page, crop, scale, region, ratio, theme) {
+        await this.#still()
         const canvas = document.createElement('canvas')
         canvas.width = Math.max(1, Math.round(region.w * ratio))
         canvas.height = Math.max(1, Math.round(region.h * ratio))
         const viewport = page.getViewport({ scale: scale * ratio,
             offsetX: -(crop.x * scale + region.x) * ratio, offsetY: -(crop.y * scale + region.y) * ratio })
-        await page.render({ canvas, viewport }).promise
+        const task = page.render({ canvas, viewport })
+        // pdf.js works in short bursts; hold the next one while the page moves
+        task.onContinue = go => { this.#still().then(go) }
+        await task.promise
         if (theme.bg !== '#ffffff' || theme.fg !== '#000000') tint(canvas, theme)
         return canvas
     }
@@ -509,6 +524,8 @@ class PDFView extends HTMLElement {
         const run = (el, a, b) => el?.animate(
             [{ transform: `translateX(${a}px)` }, { transform: `translateX(${b}px)` }],
             { duration: back ? 160 : Math.max(110, 240 * (1 - Math.abs(from) / W)), easing: 'cubic-bezier(.2,.7,.3,1)', fill: 'forwards' })
+        // a page that isn't painted yet can't wait for the movement to end
+        this.#quiet = back || !!next?.dataset.key
         const slides = this.#slides = (back
             ? [run(current, next ? from : from * .25, 0), run(next, from + dir * W, dir * W)]
             : [run(current, from, -dir * W), run(next, from + dir * W, 0)]).filter(Boolean)
@@ -600,6 +617,7 @@ class PDFView extends HTMLElement {
                 const glide = this.#content.animate(
                     [{ transform: `translate(${x}px,${y}px) scale(${k})` }, { transform: 'none' }],
                     { duration: 300, easing: 'cubic-bezier(.22,.8,.3,1)' })
+                this.#quiet = true
                 const slides = this.#slides = [glide]
                 await glide.finished.catch(() => {})
                 if (this.#slides === slides) this.#slides = null
@@ -641,8 +659,8 @@ class PDFView extends HTMLElement {
                 : z > MAX_ZOOM ? MAX_ZOOM * (1 + .2 * (1 - Math.exp(-(z / MAX_ZOOM - 1)))) : z) / this.zoom
             g.dx = (a.clientX + b.clientX) / 2 - g.left - g.x
             g.dy = (a.clientY + b.clientY) / 2 - g.top - g.y
-            this.#content.style.transformOrigin = `${g.sx + g.x}px ${g.sy + g.y}px`
-            this.#content.style.transform = `translate(${g.dx}px,${g.dy}px) scale(${g.k})`
+            // several touch events can arrive for one frame
+            g.frame ??= requestAnimationFrame(() => { g.frame = null; if (this.#gesture === g) this.#follow(g) })
             return
         }
         const t = e.touches[0]
@@ -654,11 +672,18 @@ class PDFView extends HTMLElement {
         g.dx = dx
         if (this.#slidesOn()) this.#drag(dx)
     }
+    #follow(g) {
+        this.#content.style.transformOrigin = `${g.sx + g.x}px ${g.sy + g.y}px`
+        this.#content.style.transform = `translate(${g.dx}px,${g.dy}px) scale(${g.k})`
+    }
     #touchEnd(e) {
         const g = this.#gesture
         if (!g || (g.pinch && e.touches.length > 1)) return
         this.#gesture = null
         if (g.pinch) {
+            this.#calm = performance.now() + 180
+            cancelAnimationFrame(g.frame)
+            this.#follow(g)
             const zoom = this.zoom * g.k
             this.#settle(zoom < 1.04 ? 1 : zoom, g.spot, g.x + g.dx, g.y + g.dy)
         } else if (g.swipe && e.type === 'touchend') {
