@@ -99,6 +99,8 @@ class PDFView extends HTMLElement {
     #links = new Map()
     #outline = []
     #run = 0; #painting = false
+    #slides = null // running page-turn animations
+    #dragged = null // how far a swipe had pulled the page when it was let go
     #timer; #resize; #gesture; #closed = false
     #width = 0; #height = 0
     #paged = false // the mode of the current layout, which can lag behind the setting
@@ -344,7 +346,7 @@ class PDFView extends HTMLElement {
         }
         const c = this.#crop(i), o = before.c
         if (Math.abs(c.w - o.w) + Math.abs(c.h - o.h) + Math.abs(c.x - o.x) + Math.abs(c.y - o.y) < .5) return
-        if (this.#gesture) return // settle it after the fingers lift
+        if (this.#gesture || this.#slides) return // settle it once the page is still
         const spot = this.#spot(0, 0)
         this.#layout()
         this.#pin(spot, 0, 0)
@@ -446,7 +448,10 @@ class PDFView extends HTMLElement {
     async #turn(dir) {
         // finish the part of the page that is off screen first
         const room = dir > 0 ? this.viewSize - this.end : this.start
-        if (!this.#paged || room > 6) {
+        const from = this.#dragged
+        this.#dragged = null
+        // a sideways swipe always means the next page
+        if (!this.#paged || room > 6 && from == null) {
             if (room < 1) return
             const top = this.start + dir * Math.min(room, this.size * .88)
             const smooth = settings.turn === 'slide' && !matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -456,6 +461,8 @@ class PDFView extends HTMLElement {
         }
         const to = this.#index + dir
         if (to < 0 || to >= this.#n) return
+        if (this.#slidesOn()) await this.#slide(dir, from ?? 0)
+        if (this.#closed) return
         const left = this.scrollLeft
         this.#index = to
         this.#layout()
@@ -463,9 +470,45 @@ class PDFView extends HTMLElement {
         this.scrollLeft = left
         this.#update(true)
         this.#report()
-        if (settings.turn === 'slide') await this.#content.animate(
-            [{ transform: `translateX(${dir * 45}%)`, opacity: .2 }, { transform: 'none', opacity: 1 }],
-            { duration: 190, easing: 'ease-out' }).finished.catch(() => {})
+    }
+    #slidesOn() {
+        return settings.turn === 'slide' && !matchMedia('(prefers-reduced-motion: reduce)').matches
+    }
+    // put the neighbouring page where it will end up, ready to slide in
+    #neighbour(dir) {
+        const el = this.#els.get(this.#index + dir)
+        if (!el) return null
+        const H = this.#height, { h } = this.#dims[this.#index + dir]
+        const top = h <= H ? (H - h) / 2 : dir > 0 ? 0 : H - h
+        el.style.top = `${this.scrollTop + top}px`
+        el.style.left = `${this.#left(this.#index + dir)}px`
+        el.hidden = false
+        return el
+    }
+    #drag(dx) {
+        const dir = dx < 0 ? 1 : -1
+        const current = this.#els.get(this.#index)
+        const other = this.#els.get(this.#index - dir)
+        if (other) { other.hidden = true; other.style.transform = '' }
+        const next = this.#neighbour(dir)
+        // the first and last page only give a little
+        if (current) current.style.transform = `translateX(${next ? dx : dx * .25}px)`
+        if (next) next.style.transform = `translateX(${dx + dir * (this.#width + GAP)}px)`
+    }
+    async #slide(dir, from, back = false) {
+        const W = this.#width + GAP
+        const current = this.#els.get(this.#index), next = this.#neighbour(dir)
+        const run = (el, a, b) => el?.animate(
+            [{ transform: `translateX(${a}px)` }, { transform: `translateX(${b}px)` }],
+            { duration: back ? 160 : Math.max(110, 240 * (1 - Math.abs(from) / W)), easing: 'cubic-bezier(.2,.7,.3,1)', fill: 'forwards' })
+        const slides = this.#slides = (back
+            ? [run(current, next ? from : from * .25, 0), run(next, from + dir * W, dir * W)]
+            : [run(current, from, -dir * W), run(next, from + dir * W, 0)]).filter(Boolean)
+        await Promise.all(slides.map(a => a.finished)).catch(() => {})
+        for (const a of slides) a.cancel()
+        for (const el of [current, next]) if (el) el.style.transform = ''
+        if (back && next) next.hidden = true
+        if (this.#slides === slides) this.#slides = null
     }
     #report() {
         if (this.#closed || !this.#width) return
@@ -532,9 +575,11 @@ class PDFView extends HTMLElement {
     }
     toggleZoom(x, y) { this.zoomTo(this.zoom > 1.05 ? 1 : 2, x, y) }
     #touchStart(e) {
+        // a new touch lets a page that is still sliding land at once
+        for (const a of this.#slides ?? []) a.finish()
         if (e.touches.length === 2) {
             e.preventDefault()
-            this.#content.style.transform = ''
+            if (this.#gesture?.swipe) this.#slide(this.#gesture.dx < 0 ? 1 : -1, 0, true)
             const [a, b] = e.touches
             const r = this.getBoundingClientRect()
             const x = (a.clientX + b.clientX) / 2 - r.left, y = (a.clientY + b.clientY) / 2 - r.top
@@ -569,7 +614,7 @@ class PDFView extends HTMLElement {
         if (!g.swipe) return
         if (e.cancelable) e.preventDefault()
         g.dx = dx
-        this.#content.style.transform = `translateX(${dx * .5}px)`
+        if (this.#slidesOn()) this.#drag(dx)
     }
     #touchEnd(e) {
         const g = this.#gesture
@@ -584,10 +629,14 @@ class PDFView extends HTMLElement {
             this.#update(true)
             this.#report()
         } else if (g.swipe && e.type === 'touchend') {
-            const fast = Math.abs(g.dx) / (e.timeStamp - g.time) > .35
-            if (Math.abs(g.dx) > 90 || fast && Math.abs(g.dx) > 25)
-                this.dispatchEvent(new CustomEvent('swipe', { detail: g.dx < 0 ? 1 : -1 }))
-        }
+            const dir = g.dx < 0 ? 1 : -1
+            const fast = Math.abs(g.dx) / (e.timeStamp - g.time) > .3
+            const exists = this.#index + dir >= 0 && this.#index + dir < this.#n
+            if (exists && (Math.abs(g.dx) > this.#width * .28 || fast && Math.abs(g.dx) > 20)) {
+                this.#dragged = g.dx
+                this.dispatchEvent(new CustomEvent('swipe', { detail: dir }))
+            } else if (this.#slidesOn()) this.#slide(dir, g.dx, true)
+        } else if (g.swipe && this.#slidesOn()) this.#slide(g.dx < 0 ? 1 : -1, g.dx, true)
     }
 }
 

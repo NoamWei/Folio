@@ -83,7 +83,7 @@ const pages = {
         el('button', { class: 'text-btn', style: 'padding:0', onclick: () => { resetText(); render() } }, 'Reset text and margins'),
     ],
     layout: () => kind() === 'pdf' ? [
-        group('Reading', seg('pdfFlow', [['scrolled', 'Scroll'], ['paginated', 'Pages']])),
+        group('Reading', seg('pdfFlow', [['paginated', 'Pages'], ['scrolled', 'Scroll']])),
         row('Trim margins', toggle('pdfCrop'), 'Makes the text larger by hiding empty edges'),
         group('Page turn', seg('turn', [['slide', 'Slide'], ['fade', 'Fade'], ['none', 'None']])),
         ...common(),

@@ -32,13 +32,18 @@ const DEFAULTS = {
     font: 'literata', size: 19, line: 1.5, letter: 0, justify: false, hyphens: true,
     paragraphs: 'book', margin: 8, vmargin: 20,
     flow: 'paginated', turn: 'slide', columns: true, zones: 'standard',
-    pdfFlow: 'scrolled', pdfCrop: true, pdfTheme: true,
-    footer: 'chapter', awake: true, sort: 'recent',
+    pdfFlow: 'paginated', pdfCrop: true, pdfTheme: true,
+    footer: 'chapter', awake: true, sort: 'recent', version: 1,
 }
 const KEY = 'folio-settings'
 
 const load = () => {
-    try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY)) } }
+    try {
+        const saved = JSON.parse(localStorage.getItem(KEY)) ?? {}
+        // PDFs used to scroll by default; move earlier installs to page turning once
+        if (!saved.version) delete saved.pdfFlow
+        return { ...DEFAULTS, ...saved, version: 1 }
+    }
     catch { return { ...DEFAULTS } }
 }
 export const settings = load()
