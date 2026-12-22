@@ -2,6 +2,8 @@
 // stays sharp, trimmed margins, theme colors and tappable links.
 import * as pdfjs from '../vendor/pdfjs/pdf.min.js'
 import { settings, currentTheme } from './settings.js'
+import { findAll } from './text.js'
+import { COLORS } from './marks.js'
 
 const asset = path => new URL(`../vendor/pdfjs/${path}`, import.meta.url).href
 pdfjs.GlobalWorkerOptions.workerSrc = asset('pdf.worker.min.js')
@@ -98,6 +100,8 @@ class PDFView extends HTMLElement {
     #anchor = { page: 0, y: 0, x: 0 }
     #links = new Map()
     #outline = []
+    #strings = [] // text of pages that have been searched
+    #marks = []; #found = []; #current = null
     #run = 0; #painting = false
     #slides = null // running page-turn animations
     #calm = 0 // when painting may resume after a pinch, as another often follows
@@ -231,7 +235,151 @@ class PDFView extends HTMLElement {
     #place(i, el) {
         const d = this.#dims[i]
         el.style.cssText = `left:${this.#left(i)}px;top:${this.#tops[i]}px;width:${d.w}px;height:${d.h}px`
+        if (el.text) {
+            const { w, h } = this.#sizes[i] ?? this.usual
+            el.text.box.style.cssText = `left:${-d.c.x * d.s}px;top:${-d.c.y * d.s}px;width:${w * d.s}px;height:${h * d.s}px;--total-scale-factor:${d.s}`
+        }
+        const crop = Object.values(d.c).join()
+        if (el.crop !== crop) { el.crop = crop; this.#drawMarks(i, el) }
     }
+
+    /* ---------- text, marks and search ---------- */
+
+    // invisible text over the picture of the page, for selecting and searching
+    #text(i) {
+        const el = this.#els.get(i)
+        if (!el) return Promise.resolve(null)
+        return el.textReady ??= (async () => {
+            const page = await this.#doc.getPage(i + 1)
+            const content = await page.getTextContent()
+            await this.#still()
+            const box = document.createElement('div')
+            const layer = new pdfjs.TextLayer({ textContentSource: content, container: box,
+                viewport: page.getViewport({ scale: 1 }) })
+            await layer.render()
+            if (this.#closed || this.#els.get(i) !== el) return null
+            box.className = 'pdf-text'
+            el.text = { box, spans: layer.textDivs, ...readPage(content) }
+            this.#place(i, el)
+            el.append(box)
+            this.#drawMarks(i, el)
+            return el.text
+        })().catch(e => { if (!this.#closed) console.warn(`Text of page ${i + 1}`, e); el.textReady = null; return null })
+    }
+    #toRects(range) {
+        const rects = []
+        for (const [i, el] of this.#els) {
+            if (el.hidden || !range.intersectsNode(el)) continue
+            const p = el.getBoundingClientRect(), { s, c } = this.#dims[i]
+            const lines = []
+            for (const r of range.getClientRects()) {
+                const mid = r.top + r.height / 2
+                if (r.width < 1 || r.height < 2 || mid < p.top || mid > p.bottom || r.right < p.left || r.left > p.right) continue
+                // join the pieces of one line, so overlaps don't show as darker spots
+                const line = lines.find(l => Math.min(l.b, r.bottom) - Math.max(l.t, r.top) > .5 * Math.min(l.b - l.t, r.height)
+                    && r.left - l.r < 1.5 * r.height && l.l - r.right < 1.5 * r.height)
+                if (line) {
+                    line.l = Math.min(line.l, r.left); line.r = Math.max(line.r, r.right)
+                    line.t = Math.min(line.t, r.top); line.b = Math.max(line.b, r.bottom)
+                } else lines.push({ l: r.left, r: r.right, t: r.top, b: r.bottom })
+            }
+            for (const { l, r, t, b } of lines) rects.push({ page: i,
+                x: c.x + (l - p.left) / s, y: c.y + (t - p.top) / s, w: (r - l) / s, h: (b - t) / s })
+        }
+        return rects
+    }
+    // where a selection is, in terms that don't depend on zoom
+    locate(range) {
+        const rects = this.#toRects(range)
+        if (!rects.length) return null
+        const { page, x, y } = rects[0]
+        return { rects, page, at: `pdf:${page}:${y.toFixed(1)}:${x.toFixed(1)}:1` }
+    }
+    setMarks(marks) {
+        this.#marks = marks.filter(m => m.rects)
+        for (const [i, el] of this.#els) this.#drawMarks(i, el)
+    }
+    setFound(found, current) {
+        this.#found = found
+        this.#current = current
+        for (const [i, el] of this.#els) this.#drawMarks(i, el)
+    }
+    #rectsOf(i, text, { start, end }) {
+        const at = offset => {
+            const k = Math.max(0, text.starts.findLastIndex(s => s <= offset))
+            return [k, offset - text.starts[k]]
+        }
+        const [a, from] = at(start), [b, last] = at(end - 1)
+        const first = text.spans[a]?.firstChild, final = text.spans[b]?.firstChild
+        if (!first || !final) return []
+        const range = document.createRange()
+        range.setStart(first, Math.min(from, first.length))
+        range.setEnd(final, Math.min(last + 1, final.length))
+        return this.#toRects(range).filter(r => r.page === i)
+    }
+    #drawMarks(i, el) {
+        const { c } = this.#dims[i]
+        const boxes = []
+        const add = (r, color, kind) => {
+            const box = document.createElement('i')
+            box.className = kind
+            const share = (v, all) => `${v / all * 100}%`
+            box.style.cssText = `left:${share(r.x - c.x, c.w)};top:${share(r.y - c.y, c.h)};width:${share(r.w, c.w)};height:${share(r.h, c.h)};background:${color}`
+            boxes.push(box)
+        }
+        for (const m of this.#marks) for (const r of m.rects) if (r.page === i) add(r, COLORS[m.color], m.note ? 'noted' : '')
+        if (el.text && !el.hidden) for (const f of this.#found) if (f.page === i)
+            for (const r of this.#rectsOf(i, el.text, f)) add(r, '#f07b2d', f === this.#current ? 'current' : '')
+        let layer = el.querySelector('.pdf-marks')
+        if (!layer) {
+            if (!boxes.length) return
+            layer = document.createElement('div')
+            layer.className = 'pdf-marks'
+            el.append(layer)
+        }
+        layer.replaceChildren(...boxes)
+    }
+    markAt(clientX, clientY) {
+        const r = this.getBoundingClientRect()
+        const { page, px, py } = this.#spot(clientX - r.left, clientY - r.top)
+        return this.#marks.findLast(m => m.rects.some(b => b.page === page
+            && px >= b.x - 2 && px <= b.x + b.w + 2 && py >= b.y - 2 && py <= b.y + b.h + 2))
+    }
+    async * search(query) {
+        let anyText = false
+        for (let i = 0; i < this.#n; i++) {
+            if (this.#closed) return
+            this.#strings[i] ??= readPage(await (await this.#doc.getPage(i + 1)).getTextContent()).raw
+            anyText ||= /\S/.test(this.#strings[i])
+            const items = findAll(this.#strings[i], query).map(m => ({ ...m, page: i }))
+            yield { progress: (i + 1) / this.#n, items }
+        }
+        if (!anyText) yield { progress: 1, items: [], scanned: true }
+    }
+    async showFound(item, found) {
+        await this.#jump({ page: item.page, py: null })
+        this.setFound(found, item)
+        const text = await this.#text(item.page)
+        if (!text || this.#closed || this.#current !== item) return
+        this.#drawMarks(item.page, this.#els.get(item.page))
+        const [r] = this.#rectsOf(item.page, text, item)
+        if (r) this.showSpot(r)
+    }
+    // bring a spot comfortably into view, moving only if it isn't there already
+    async showSpot({ page, x, y }) {
+        if (page !== this.#index || !this.#paged) await this.#jump({ page })
+        const { s, c } = this.#dims[page]
+        const top = this.#tops[page] + (y - c.y) * s, left = this.#left(page) + (x - c.x) * s
+        if (top < this.start + 40 || top > this.end - 120) this.scrollTop = top - this.size * .3
+        if (left < this.scrollLeft + 10 || left > this.scrollLeft + this.#width - 60) this.scrollLeft = left - this.#width * .25
+        this.#update(true)
+        this.#report()
+    }
+    labelOf(page) {
+        const label = this.#book.labels?.[page]
+        return `Page ${label || page + 1}`
+    }
+    chapterOf(page) { return this.#outline.findLast(o => o.page <= page)?.item.label?.trim() ?? '' }
     #pageAt(y) {
         if (this.#paged) return this.#index
         let a = 0, b = this.#n - 1
@@ -346,8 +494,9 @@ class PDFView extends HTMLElement {
                     })
                 }
                 if (this.#closed || this.again) continue
-                if (this.settled) for (const [i] of this.#els) {
+                if (this.settled) for (const [i, el] of this.#els) {
                     if (this.again) break
+                    if (!el.hidden && await this.#text(i) && this.#found.length) this.#drawMarks(i, el)
                     await this.#paintDetail(i).catch(e => {
                         if (e.name === 'RenderingCancelledException') this.again = true
                         else console.warn(e)
@@ -564,6 +713,7 @@ class PDFView extends HTMLElement {
         const label = this.#book.labels?.[now]
         this.dispatchEvent(new CustomEvent('relocate', { detail: {
             cfi: `pdf:${at.page}:${at.py.toFixed(1)}:${at.px.toFixed(1)}:${this.zoom.toFixed(3)}`,
+            page: now,
             fraction: this.atEnd ? 1 : Math.min(.998, (page + within) / this.#n),
             tocItem: this.#outline.findLast(o => o.page <= now)?.item,
             pageText: label && label !== String(now + 1)
@@ -621,6 +771,7 @@ class PDFView extends HTMLElement {
         const rect = () => this.#els.get(spot.page)?.getBoundingClientRect()
         const before = rect()
         this.style.overflow = ''
+        this.classList.remove('pinching')
         for (const el of this.#els.values()) el.style.transform = ''
         this.zoom = clamp(zoom, 1, MAX_ZOOM)
         this.#layout()
@@ -656,6 +807,7 @@ class PDFView extends HTMLElement {
             if (this.#gesture?.swipe) this.#slide(this.#gesture.dx < 0 ? 1 : -1, 0, true)
             // stops the page from also scrolling on its own under the fingers
             this.style.overflow = 'hidden'
+            this.classList.add('pinching')
             const [a, b] = e.touches
             const r = this.getBoundingClientRect()
             const x = (a.clientX + b.clientX) / 2 - r.left, y = (a.clientY + b.clientY) / 2 - r.top
@@ -666,7 +818,7 @@ class PDFView extends HTMLElement {
             // a leftover pinch means its end never reached us
             if (this.#gesture?.pinch) this.#release(this.#gesture)
             const t = e.touches[0]
-            this.#gesture = !this.#paged ? null : { x: t.clientX, y: t.clientY, dx: 0, time: e.timeStamp,
+            this.#gesture = !this.#paged || selecting() ? null : { x: t.clientX, y: t.clientY, dx: 0, time: e.timeStamp,
                 atLeft: this.scrollLeft <= 1, atRight: this.scrollWidth - this.scrollLeft - this.clientWidth <= 1 }
         }
     }
@@ -688,6 +840,8 @@ class PDFView extends HTMLElement {
             g.frame ??= requestAnimationFrame(() => { g.frame = null; if (this.#gesture === g) this.#follow(g) })
             return
         }
+        // a long press has started a selection; the finger is now extending it
+        if (!g.swipe && selecting()) { this.#gesture = null; return }
         const t = e.touches[0]
         const dx = t.clientX - g.x, dy = t.clientY - g.y
         g.swipe ??= Math.hypot(dx, dy) < 10 ? undefined
@@ -735,6 +889,20 @@ class PDFView extends HTMLElement {
             } else if (this.#slidesOn()) this.#slide(dir, g.dx, true)
         } else if (g.swipe && this.#slidesOn()) this.#slide(g.dx < 0 ? 1 : -1, g.dx, true)
     }
+}
+
+const selecting = () => document.getSelection()?.type === 'Range'
+
+// a page's text as one string, and where each of its pieces starts
+const readPage = content => {
+    let raw = ''
+    const starts = []
+    for (const item of content.items) {
+        if (item.str === undefined) continue
+        starts.push(raw.length)
+        raw += item.str + (item.hasEOL ? '\n' : '')
+    }
+    return { raw, starts }
 }
 
 // Maps white paper to the theme's page color and black ink to its text color.

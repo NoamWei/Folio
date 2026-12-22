@@ -17,7 +17,7 @@
 html, body { height: 100%; margin: 0; overscroll-behavior: none; }
 body { background: var(--bg); color: var(--ink); font: 1rem/1.4 -apple-system, system-ui, sans-serif;
   -webkit-text-size-adjust: 100%; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
-button, input { font: inherit; color: inherit; }
+button, input, textarea { font: inherit; color: inherit; }
 button { background: none; border: 0; padding: 0; touch-action: manipulation; cursor: pointer; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
@@ -78,6 +78,19 @@ button:active { opacity: .6; }
 #stage foliate-view::part(head), #stage foliate-view::part(foot) { display: none; }
 folio-pdf { display: block; position: relative; width: 100%; height: 100%; overflow: auto; -webkit-overflow-scrolling: touch;
   touch-action: pan-x pan-y; overscroll-behavior: contain; scrollbar-width: none; }
+folio-pdf.pinching .pdf-text { visibility: hidden; }
+.pdf-page { overflow: hidden; }
+.pdf-marks { position: absolute; inset: 0; }
+.pdf-marks i { position: absolute; opacity: .36; border-radius: 2px; }
+.pdf-marks .noted { box-shadow: 0 2px 0 var(--page-ink); }
+.pdf-marks .current { opacity: .6; }
+.pdf-text { position: absolute; line-height: 1; text-align: initial; overflow: clip; transform-origin: 0 0; --scale-round-x: 1px; --scale-round-y: 1px;
+  -webkit-text-size-adjust: none; text-size-adjust: none; --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size)); }
+.pdf-text :is(span, br) { color: transparent; position: absolute; white-space: pre; transform-origin: 0 0; pointer-events: auto; cursor: text; -webkit-user-select: text; user-select: text; }
+.pdf-text > :not(.markedContent), .pdf-text .markedContent span:not(.markedContent) { --font-height: 0; --scale-x: 1; --rotate: 0deg;
+  font-size: calc(var(--text-scale-factor) * var(--font-height)); transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv)); }
+.pdf-text .markedContent { display: contents; }
+.pdf-text ::selection { background: #3b8fd655; color: transparent; }
 folio-pdf::-webkit-scrollbar { display: none; }
 .pdf-content { position: relative; overflow: hidden; }
 /* Touches must land on something that lasts: if a canvas were the target and got
@@ -105,12 +118,26 @@ folio-pdf::-webkit-scrollbar { display: none; }
 #where { display: flex; justify-content: space-between; gap: 16px; font-size: .88rem; color: var(--soft); font-variant-numeric: tabular-nums; }
 #where-chapter { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bar-row { display: flex; }
-.bar-btn { flex: 1; min-height: 48px; display: flex; gap: 8px; align-items: center; justify-content: center; font-weight: 500; }
-.aa { font: 600 1.25rem/1 var(--serif); }
+.bar-btn { flex: 1; min-height: 52px; display: flex; flex-direction: column; gap: 2px; align-items: center; justify-content: center; font-size: .78rem; }
 
 input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 44px; margin: 0; background: none; touch-action: none; }
 input[type=range]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--accent) var(--fill, 0%), var(--line) var(--fill, 0%)); }
 input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 26px; height: 26px; margin-top: -11px; border-radius: 50%; background: #fff; border: .5px solid #0002; box-shadow: 0 2px 7px #0004; }
+
+#bookmark[aria-pressed=true] { color: var(--ribbon); }
+#bookmark[aria-pressed=true] svg { fill: currentColor; }
+#page-ribbon { position: absolute; top: 0; right: calc(var(--sr) + 14px); width: 13px; height: calc(var(--st) + 30px); background: var(--ribbon); pointer-events: none;
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% calc(100% - 6px), 0 100%); }
+.float { position: absolute; z-index: 3; left: 50%; transform: translateX(-50%); bottom: calc(max(var(--sb), 8px) + 34px); display: flex; align-items: center; gap: 2px;
+  background: var(--card); color: var(--ink); border-radius: 26px; padding: 4px 6px; box-shadow: 0 0 0 .5px var(--line), 0 6px 26px #0004; white-space: nowrap; }
+/* out of the way when the text it is about sits low on the page */
+.float.up { bottom: auto; top: calc(var(--st) + 30px); }
+#reader.bars .float { display: none; }
+#find-count { min-height: 44px; min-width: 84px; padding: 0 6px; font-variant-numeric: tabular-nums; font-size: .92rem; }
+.dots { display: flex; }
+.dot { width: 44px; height: 44px; display: grid; place-items: center; }
+.dot::before { content: ""; width: 26px; height: 26px; border-radius: 50%; background: var(--c); }
+.dot[aria-pressed=true]::before { box-shadow: 0 0 0 3px var(--card), 0 0 0 5px var(--ink); }
 
 /* Sheets */
 .sheet { position: fixed; inset: auto 0 0; width: 100%; max-width: 560px; margin: 0 auto; border: 0; padding: 0; background: var(--card); color: var(--ink);
@@ -159,6 +186,24 @@ input[type=color]::-webkit-color-swatch { border: 0; }
 .fonts { display: flex; gap: 10px; overflow: auto hidden; margin: 0 -20px 8px; padding: 6px 20px 8px; scrollbar-width: none; }
 .font { flex: none; min-width: 94px; height: 72px; padding: 0 12px; border-radius: 12px; background: var(--bg); font-size: .82rem; }
 .font b { display: block; font-weight: 400; font-size: 1.6rem; line-height: 1.25; }
+#search-form { display: flex; align-items: center; gap: 4px; padding: 12px 10px 4px 20px; }
+#search-input, #mark-note { width: 100%; min-width: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); padding: 0 14px; font-size: 1rem; -webkit-user-select: text; user-select: text; }
+#search-input { height: 44px; -webkit-appearance: none; appearance: none; }
+#mark-note { padding: 10px 14px; resize: none; line-height: 1.4; }
+#search-status { margin: 2px 20px 6px; color: var(--soft); font-size: .86rem; min-height: 1.4em; }
+#mark-text { margin: 14px 0 8px; padding: 0; font: 1rem/1.5 var(--serif); color: var(--soft); max-height: 24vh; overflow: auto; }
+#mark .dots { margin: 0 0 8px -9px; }
+.item { display: flex; align-items: flex-start; border-bottom: 1px solid var(--line); }
+.item > button:first-child { flex: 1; min-width: 0; text-align: left; padding: 12px 0; min-height: 52px; }
+.item .icon-btn { margin-right: -10px; margin-top: 4px; color: var(--soft); }
+.item small, .hit small { display: block; color: var(--soft); font-size: .82rem; margin-top: 3px; }
+.item q { quotes: none; font-family: var(--serif); display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.item.colored q { padding-left: 11px; border-left: 4px solid var(--c); }
+.item em { font-style: normal; display: block; margin-top: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.hit { display: block; width: 100%; text-align: left; padding: 11px 0; border-bottom: 1px solid var(--line); font-family: var(--serif); overflow-wrap: anywhere; }
+.hit small { font-family: -apple-system, system-ui, sans-serif; }
+.hit b { color: var(--accent); }
+.hit[aria-current] { box-shadow: -20px 0 0 var(--bg), 20px 0 0 var(--bg); background: var(--bg); }
 #toast { position: fixed; z-index: 10; left: 50%; transform: translateX(-50%); bottom: calc(var(--sb) + 28px); width: max-content; max-width: calc(100vw - 40px);
   background: #142223; color: #fff; border-radius: 14px; padding: 12px 18px; box-shadow: 0 6px 30px #0006; display: flex; gap: 14px; align-items: center; }
 #toast button { color: #8fdada; font-weight: 650; min-height: 32px; }

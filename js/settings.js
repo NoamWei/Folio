@@ -26,14 +26,14 @@ export const FONTS = {
     original: { name: "Book's own", css: null },
 }
 
-const DEFAULTS = {
+export const DEFAULTS = {
     theme: 'paper', nightTheme: 'night', autoTheme: true,
     custom: { bg: '#e9e2f0', fg: '#2d2438' },
     font: 'literata', size: 19, line: 1.5, letter: 0, justify: false, hyphens: true,
     paragraphs: 'book', margin: 8, vmargin: 20,
     flow: 'paginated', turn: 'slide', columns: true, zones: 'standard',
     pdfFlow: 'paginated', pdfCrop: true, pdfTheme: true,
-    footer: 'chapter', awake: true, sort: 'recent', version: 1,
+    footer: 'chapter', awake: true, sort: 'recent', markColor: 'yellow', version: 1,
 }
 const KEY = 'folio-settings'
 

@@ -3,6 +3,7 @@ import * as store from './store.js'
 import { settings, set } from './settings.js'
 import { makeBook } from '../vendor/foliate-js/view.js'
 import { makeTextBook } from './txt.js'
+import * as backup from './backup.js'
 
 const CLOTHS = ['#0f5c62', '#7a2e3a', '#8a5a14', '#3c4f74', '#3f6140', '#5d3f67']
 const SORTS = { recent: 'Recent', title: 'Title', author: 'Author', added: 'Date added' }
@@ -59,7 +60,7 @@ const addOne = async file => {
         id, format, name: file.name, size: data.byteLength, added: Date.now(), opened: 0,
         title: text(book.metadata?.title).trim() || file.name.replace(/\.[^.]+$/, ''),
         author: people(book.metadata?.author), hasCover: !!cover,
-        progress: 0, cfi: null, chapter: '', finished: false,
+        progress: 0, cfi: null, chapter: '', finished: false, marks: [],
     }, data, cover)
     book.destroy?.()
     return 'added'
@@ -115,8 +116,49 @@ export const init = open => {
         e.target.value = '' // let the same file be picked again
         if (files.length) await importFiles(files)
     }
+    $('lib-more').onclick = async () => {
+        const books = await store.listBooks()
+        const size = books.reduce((n, b) => n + (b.size || 0), 0) / 1e6
+        menu('Backup', [
+            ...(books.length ? [
+                { label: `Back up everything, books included (${size < 10 ? size.toFixed(1) : Math.round(size)} MB)`, run: () => makeBackup(true) },
+                { label: 'Back up places, bookmarks and notes only', run: () => makeBackup(false) },
+            ] : []),
+            { label: 'Restore from a backup…', run: () => $('restore-file').click() },
+        ])
+    }
+    $('restore-file').onchange = async e => {
+        const [file] = e.target.files
+        e.target.value = ''
+        if (!file) return
+        try {
+            const { added, updated, missing } = await backup.restore(file, m => toast(m, { sticky: true }))
+            if (added) navigator.storage?.persist?.().catch(() => {})
+            const books = n => `${n} ${n === 1 ? 'book' : 'books'}`
+            toast([added && `${books(added)} restored`, updated && `${books(updated)} updated`,
+                missing && `${books(missing)} not in this backup. Add ${missing === 1 ? 'it' : 'them'} to Folio, then restore again`]
+                .filter(Boolean).join('. ') || 'This backup has no books in it')
+        } catch (err) {
+            console.error(err)
+            toast(err.name === 'QuotaExceededError' ? 'Not enough storage to restore everything.' : err.message)
+        }
+        await render()
+    }
     $('sort').onclick = () => menu('Sort books', Object.entries(SORTS).map(([k, label]) =>
         ({ label, checked: settings.sort === k, run: () => { set({ sort: k }); render() } })))
+}
+
+const makeBackup = async withBooks => {
+    try {
+        toast('Preparing backup…', { sticky: true })
+        const file = await backup.create(withBooks, m => toast(m, { sticky: true }))
+        $('toast').hidden = true
+        // sharing has to start from a tap, so the finished file waits for one
+        menu(`Backup ready, ${(file.size / 1e6).toFixed(1)} MB`, [{ label: 'Save to Files or share…', run: () => backup.save(file) }])
+    } catch (e) {
+        console.error(e)
+        toast(e.message || 'The backup couldn’t be made.')
+    }
 }
 
 const bookMenu = book => menu(book.title, [
@@ -130,7 +172,7 @@ const bookMenu = book => menu(book.title, [
         const title = prompt('Book title', book.title)?.trim()
         if (title) patch(book, { title })
     } },
-    { label: 'Delete from Folio…', danger: true, run: () => menu('Delete this book and your place in it?', [
+    { label: 'Delete from Folio…', danger: true, run: () => menu('Delete this book, its bookmarks and highlights?', [
         { label: `Delete “${book.title}”`, danger: true, run: async () => {
             await store.deleteBook(book.id)
             URL.revokeObjectURL(coverURLs.get(book.id))

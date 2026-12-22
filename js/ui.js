@@ -31,7 +31,7 @@ export const toast = (message, action) => {
     const t = $('toast')
     clearTimeout(timer)
     t.replaceChildren(message)
-    if (action) t.append(el('button', { onclick: () => { t.hidden = true; action.run() } }, action.label))
+    if (action?.run) t.append(el('button', { onclick: () => { t.hidden = true; action.run() } }, action.label))
     t.hidden = false
     // a modal dialog would otherwise cover it
     ;(document.querySelector('dialog[open]') ?? document.body).append(t)

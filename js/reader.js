@@ -1,7 +1,11 @@
-import { $, el, toast, percent, minutes } from './ui.js'
+import { $, el, icon, toast, percent, minutes } from './ui.js'
 import * as store from './store.js'
 import { settings, set, onChange, currentTheme, bookCSS, loadFontCSS } from './settings.js'
 import { parse } from './library.js'
+import { COLORS, newId, asText } from './marks.js'
+import { findAll, readDocument, cleanText } from './text.js'
+import { Overlayer } from '../vendor/foliate-js/overlayer.js'
+import * as CFI from '../vendor/foliate-js/epubcfi.js'
 import '../vendor/foliate-js/view.js'
 
 const reader = $('reader')
@@ -64,7 +68,7 @@ onChange(patch => {
     }
     else if (keys.includes('footer')) updateRunning()
     else if (keys.includes('awake')) keepAwake()
-    else if (!keys.every(k => ['zones', 'sort'].includes(k))) applyStyle()
+    else if (!keys.every(k => ['zones', 'sort', 'markColor'].includes(k))) applyStyle()
 })
 
 /* ---------- turning pages ---------- */
@@ -103,9 +107,12 @@ export const showBars = on => {
 const barsShown = () => reader.classList.contains('bars')
 
 let middleTap = 0
-const tap = (x, y) => {
+const tap = (x, y, mark) => {
     if (barsShown()) return showBars(false)
+    if (mark) return editMark(mark)
     if (isPDF()) {
+        const own = view.markAt(x, y)
+        if (own) return editMark(own)
         const link = view.linkAt(x, y)
         if (link?.dest) {
             rememberPlace()
@@ -151,22 +158,30 @@ const listenForTaps = (target, offset) => {
         const { time, hadSelection } = start
         start = null
         if (Math.hypot(dx, dy) < 10) {
-            if (e.timeStamp - time < 350 && !hadSelection && !hasSelection(target)
-                && !e.target.closest?.('a[href], button, audio, video')) tap(t.clientX + offset(), t.clientY)
+            // a tap away from selected text only lets go of it
+            if (hadSelection) return dropSelection(target)
+            // `preventDefault` keeps the same touch from also clicking whatever opens under it
+            if (e.timeStamp - time < 350 && !hasSelection(target)
+                && !e.target.closest?.('a[href], button, audio, video')) {
+                if (e.cancelable) e.preventDefault()
+                tap(t.clientX + offset(), t.clientY, markIn(target, t.clientX, t.clientY))
+            }
         // pulling past the end of a chapter in scrolled mode moves on
         } else if (edge > 0 && dy < -70) turn(1)
         else if (edge < 0 && dy > 90) turn(-1)
-    }, { passive: true })
+    }, { passive: false })
     target.addEventListener('click', e => {
         if (e.timeStamp - lastTouch < 800) return
         if (hasSelection(target) || e.target.closest?.('a[href]')) return
-        tap(e.clientX + offset(), e.clientY)
+        tap(e.clientX + offset(), e.clientY, markIn(target, e.clientX, e.clientY))
     })
 }
-const hasSelection = target => (target.ownerDocument ? null : target.getSelection?.())?.type === 'Range'
+const selectionOf = target => (target.ownerDocument ?? target).getSelection?.()
+const hasSelection = target => selectionOf(target)?.type === 'Range'
+const dropSelection = target => { selectionOf(target)?.removeAllRanges(); hideSelectBar() }
 
 const onKey = e => {
-    if (!view || document.querySelector('dialog[open]') || e.target.matches?.('input')) return
+    if (!view || document.querySelector('dialog[open]') || e.target.matches?.('input, textarea')) return
     if (['ArrowRight', 'PageDown', ' '].includes(e.key)) turn(1)
     else if (['ArrowLeft', 'PageUp'].includes(e.key)) turn(-1)
     else if (e.key === 'Escape') showBars(!barsShown())
@@ -185,6 +200,7 @@ const onSection = ({ detail: { doc } }) => {
     listenForTaps(doc, () => doc.defaultView?.frameElement?.getBoundingClientRect().left ?? 0)
     doc.addEventListener('keydown', onKey)
     doc.addEventListener('gesturestart', e => e.preventDefault())
+    doc.addEventListener('selectionchange', () => onSelection(doc))
 }
 
 /* ---------- position ---------- */
@@ -230,6 +246,7 @@ const updateRunning = () => {
 const onRelocate = ({ detail }) => {
     location_ = detail
     updateRunning()
+    updateBookmark()
     clearTimeout(saveTimer)
     saveTimer = setTimeout(save, 500)
 }
@@ -267,9 +284,343 @@ $('return').onclick = async () => {
     if (to) await view?.goTo(to.cfi)
 }
 
+/* ---------- bookmarks and highlights ---------- */
+
+let marks = []
+const saveMarks = () => store.updateBook(bookId, { marks }).catch(e => {
+    console.error(e)
+    toast('Couldn’t save. Storage may be full.')
+})
+const byPlace = (a, b) => {
+    if (a.at.startsWith('epubcfi') && b.at.startsWith('epubcfi')) try { return CFI.compare(a.at, b.at) } catch { /* fall through */ }
+    return (a.page ?? 0) - (b.page ?? 0) || (a.rects?.[0]?.y ?? 0) - (b.rects?.[0]?.y ?? 0) || a.fraction - b.fraction
+}
+const setMarks = list => {
+    marks = list.sort(byPlace)
+    drawMarks()
+    updateBookmark()
+    return saveMarks()
+}
+
+const isHere = m => {
+    if (!location_ || m.type !== 'bookmark') return false
+    if (isPDF()) return m.page === location_.page
+    try {
+        return CFI.compare(m.at, CFI.collapse(location_.cfi)) >= 0
+            && CFI.compare(m.at, CFI.collapse(location_.cfi, true)) < 0
+    } catch { return false }
+}
+const updateBookmark = () => {
+    const on = marks.some(isHere)
+    $('bookmark').setAttribute('aria-pressed', String(on))
+    $('page-ribbon').hidden = !on
+}
+const placeText = () => isPDF() ? view.labelOf(location_.page) : percent(location_.fraction)
+const newMark = more => ({ id: newId(), chapter: location_.tocItem?.label?.trim() ?? '', place: placeText(),
+    fraction: location_.fraction, note: '', text: '', edited: Date.now(), ...more })
+
+$('bookmark').onclick = () => {
+    if (!location_) return
+    if (marks.some(isHere)) return setMarks(marks.filter(m => !isHere(m)))
+    setMarks([...marks, newMark(isPDF()
+        ? { type: 'bookmark', at: location_.cfi, page: location_.page }
+        : { type: 'bookmark', at: CFI.collapse(location_.cfi), text: cleanText(location_.range?.toString().slice(0, 160) ?? '') })])
+}
+
+// EPUB marks are drawn onto the chapter that is open
+let found = [], foundAt = -1
+const drawMarks = () => {
+    if (isPDF()) {
+        view.setMarks(marks)
+        view.setFound(found, found[foundAt])
+        return
+    }
+    const page = view?.renderer?.getContents?.()[0]
+    if (!page?.overlayer) return
+    for (const key of page.overlayer.folioKeys ?? []) page.overlayer.remove(key)
+    const keys = page.overlayer.folioKeys = []
+    const draw = (key, at, color) => {
+        try {
+            const { index, anchor } = view.resolveCFI(at)
+            if (index !== page.index) return
+            page.overlayer.add(key, anchor(page.doc), Overlayer.highlight, { color })
+            keys.push(key)
+        } catch (e) { console.warn('Mark can’t be shown', e) }
+    }
+    for (const m of marks) if (m.type === 'highlight') draw(m.id, m.at, COLORS[m.color])
+    for (const [i, f] of found.entries()) if (f.index === page.index) {
+        draw(`find-${i}`, f.at, '#f07b2d')
+        if (i === foundAt) draw(`find-${i}-current`, f.at, '#f07b2d')
+    }
+}
+const markIn = (doc, x, y) => {
+    const page = isPDF() ? null : view?.renderer?.getContents?.().find(c => c.doc === doc)
+    const [key] = page?.overlayer?.hitTest({ x, y }) ?? []
+    return marks.find(m => m.id === key)
+}
+
+const goToMark = async m => {
+    rememberPlace()
+    showBars(false)
+    if (m.rects) await view.showSpot(m.rects[0])
+    else await view.goTo(m.at)
+}
+
+// keep a floating bar off the text it belongs to
+const placeBar = (bar, rects, offset = 0) => {
+    const bottom = Math.max(...Array.from(rects, r => r.bottom + offset))
+    bar.classList.toggle('up', bottom > innerHeight - 130)
+}
+const frameTop = doc => doc.defaultView?.frameElement?.getBoundingClientRect().top ?? 0
+
+/* selecting text */
+
+let selection = null, selectTimer
+const hideSelectBar = () => { selection = null; $('select-bar').hidden = true; updateFindBar() }
+const onSelection = doc => {
+    clearTimeout(selectTimer)
+    // wait until the finger stops, and let the buttons be pressed before
+    // the bar goes away when iOS drops the selection
+    selectTimer = setTimeout(() => {
+        if (!view) return
+        const sel = doc.getSelection()
+        const text = sel?.type === 'Range' ? cleanText(sel.toString()) : ''
+        const range = text && sel.getRangeAt(0)
+        if (!text || isPDF() && !view.contains(range.commonAncestorContainer)) return hideSelectBar()
+        selection = { doc, text, range: range.cloneRange() }
+        showBars(false)
+        $('find-bar').hidden = true
+        $('select-bar').hidden = false
+        placeBar($('select-bar'), range.getClientRects(), frameTop(doc))
+    }, 280)
+}
+document.addEventListener('selectionchange', () => { if (isPDF()) onSelection(document) })
+const takeSelection = () => {
+    const s = selection
+    s?.doc.getSelection()?.removeAllRanges()
+    hideSelectBar()
+    return s
+}
+const highlight = color => {
+    if (!selection) return
+    const { text, range, doc } = selection
+    let where
+    if (isPDF()) where = view.locate(range)
+    else {
+        const page = view.renderer.getContents().find(c => c.doc === doc)
+        where = page && { at: view.getCFI(page.index, range) }
+    }
+    takeSelection()
+    if (!where) { toast('That text can’t be highlighted'); return }
+    set({ markColor: color })
+    const mark = newMark({ type: 'highlight', text, color, ...where })
+    if (isPDF()) Object.assign(mark, { place: view.labelOf(where.page), chapter: view.chapterOf(where.page) })
+    setMarks([...marks, mark])
+    return mark
+}
+const copy = async text => {
+    try { await navigator.clipboard.writeText(text); toast('Copied') }
+    catch (e) { console.warn(e); toast('Couldn’t copy') }
+}
+const dots = (parent, current, pick) => parent.replaceChildren(...Object.entries(COLORS).map(([name, c]) =>
+    el('button', { class: 'dot', style: `--c:${c}`, 'aria-label': `Highlight in ${name}`,
+        'aria-pressed': current && String(current === name), onclick: () => pick(name) })))
+dots($('select-dots'), null, highlight)
+$('select-copy').onclick = () => { const s = takeSelection(); if (s) copy(s.text) }
+$('select-note').onclick = () => {
+    const mark = highlight(settings.markColor)
+    if (mark) { editMark(mark); $('mark-note').focus() }
+}
+
+/* one highlight */
+
+let editing = null
+const change = patch => {
+    editing = { ...editing, ...patch, edited: Date.now() }
+    setMarks(marks.map(m => m.id === editing.id ? editing : m))
+}
+const editMark = mark => {
+    editing = mark
+    const paint = () => dots($('mark-dots'), editing.color, color => { change({ color }); paint() })
+    paint()
+    $('mark-h').textContent = mark.place || 'Highlight'
+    $('mark-text').textContent = mark.text
+    $('mark-note').value = mark.note
+    $('mark').showModal()
+    // don't bring up the keyboard just for looking
+    document.activeElement?.blur()
+}
+let noteTimer
+const saveNote = () => {
+    clearTimeout(noteTimer)
+    if (editing && $('mark-note').value !== editing.note) change({ note: $('mark-note').value })
+}
+$('mark-note').oninput = () => { clearTimeout(noteTimer); noteTimer = setTimeout(saveNote, 400) }
+$('mark').addEventListener('close', () => { saveNote(); editing = null; if ($('toc').open) showList() })
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') saveNote() })
+$('mark-copy').onclick = () => copy([editing.text, $('mark-note').value].filter(Boolean).join('\n\n'))
+const removeMark = mark => {
+    setMarks(marks.filter(m => m.id !== mark.id))
+    const book = bookId
+    toast(mark.type === 'bookmark' ? 'Bookmark removed' : 'Highlight deleted', { label: 'Undo', run: () => {
+        if (bookId !== book) return
+        setMarks([...marks, mark])
+        if ($('toc').open) showList()
+    } })
+}
+$('mark-delete').onclick = () => {
+    const mark = { ...editing, note: $('mark-note').value }
+    editing = null
+    $('mark').close()
+    removeMark(mark)
+}
+
+/* ---------- search ---------- */
+
+let query = '', searchRun = 0
+const LIMIT = 500
+const searchBook = async function* (text) {
+    if (isPDF()) { yield* view.search(text); return }
+    const { sections } = book
+    for (const [index, section] of sections.entries()) {
+        if (section.linear !== 'no' && section.createDocument) {
+            const doc = await section.createDocument()
+            const { raw, range } = readDocument(doc)
+            const items = findAll(raw, text).map(m => {
+                const r = range(m.start, m.end)
+                return { ...m, index, at: view.getCFI(index, r), chapter: view.getProgressOf(index, r).tocItem?.label?.trim() ?? '' }
+            })
+            yield { progress: (index + 1) / sections.length, items }
+        }
+    }
+}
+const endSearch = () => {
+    searchRun++
+    query = ''
+    found = []
+    foundAt = -1
+    $('search-input').value = ''
+    $('search-list').replaceChildren()
+    $('search-status').textContent = ''
+    updateFindBar()
+}
+const runSearch = async text => {
+    const run = ++searchRun, v = view
+    query = text
+    found = []
+    foundAt = -1
+    drawMarks()
+    updateFindBar()
+    $('search-list').replaceChildren()
+    const status = $('search-status')
+    if (text.length < 2) { status.textContent = text ? 'Type at least two letters' : ''; return }
+    status.textContent = 'Searching…'
+    let paused = performance.now(), scanned = false
+    try {
+        for await (const step of searchBook(text)) {
+            if (run !== searchRun || v !== view) return
+            scanned ||= step.scanned
+            const items = step.items.slice(0, LIMIT - found.length)
+            const first = found.length
+            found.push(...items)
+            $('search-list').append(...items.map((f, i) => el('button', { class: 'hit', onclick: () => {
+                $('search').close()
+                showFound(first + i, true)
+            } }, f.pre, el('b', {}, f.match), f.post,
+            el('small', {}, isPDF() ? [view.labelOf(f.page), view.chapterOf(f.page)].filter(Boolean).join(' · ') : f.chapter))))
+            status.textContent = `${found.length} found · searching ${percent(step.progress)}`
+            if (found.length >= LIMIT) break
+            // give typing and scrolling a turn
+            if (performance.now() - paused > 30) { await new Promise(r => setTimeout(r)); paused = performance.now() }
+        }
+    } catch (e) {
+        console.error(e)
+        if (run === searchRun) status.textContent = 'The search stopped because part of this book can’t be read.'
+        return
+    }
+    if (run !== searchRun) return
+    status.textContent = scanned ? 'This PDF is made of scanned pictures, so there is no text to search.'
+        : !found.length ? `No matches for “${text}”`
+        : found.length >= LIMIT ? `Showing the first ${LIMIT} matches` : `${found.length} ${found.length > 1 ? 'matches' : 'match'}`
+    drawMarks()
+    updateFindBar()
+}
+const showFound = async (i, first) => {
+    if (!found[i]) return
+    if (first && foundAt < 0) rememberPlace()
+    foundAt = i
+    updateFindBar()
+    showBars(false)
+    if (isPDF()) {
+        await view.showFound(found[i], found)
+        placeBar($('find-bar'), [...view.querySelectorAll('.current')].map(e => e.getBoundingClientRect()))
+    } else {
+        await view.goTo(found[i].at)
+        drawMarks()
+        const page = view?.renderer.getContents()[0]
+        if (page && found[i]) placeBar($('find-bar'),
+            view.resolveCFI(found[i].at).anchor(page.doc).getClientRects(), frameTop(page.doc))
+    }
+}
+const updateFindBar = () => {
+    $('find-bar').hidden = foundAt < 0 || !$('select-bar').hidden
+    $('find-count').textContent = `${foundAt + 1} of ${found.length}`
+    $('find-prev').disabled = foundAt <= 0
+    $('find-next').disabled = foundAt >= found.length - 1
+}
+$('find-prev').onclick = () => showFound(foundAt - 1)
+$('find-next').onclick = () => showFound(foundAt + 1)
+$('find-close').onclick = () => { endSearch(); drawMarks() }
+const openSearch = () => {
+    showBars(false)
+    for (const [i, hit] of [...$('search-list').children].entries()) hit.toggleAttribute('aria-current', i === foundAt)
+    $('search').showModal()
+    if (foundAt >= 0) $('search-list').children[foundAt]?.scrollIntoView({ block: 'center' })
+    else $('search-input').focus()
+}
+$('find-count').onclick = openSearch
+$('open-search').onclick = openSearch
+let searchTimer
+$('search-input').oninput = e => {
+    clearTimeout(searchTimer)
+    searchTimer = setTimeout(() => { if (view) runSearch(e.target.value.trim()) }, 350)
+}
+$('search-form').onsubmit = e => {
+    e.preventDefault()
+    clearTimeout(searchTimer)
+    $('search-input').blur() // puts the keyboard away
+    const text = $('search-input').value.trim()
+    if (text !== query) runSearch(text)
+}
+
 /* ---------- contents ---------- */
 
+let list = 'toc'
+const showList = () => {
+    for (const b of document.querySelectorAll('[data-list]')) b.setAttribute('aria-selected', String(b.dataset.list === list))
+    $('go-page').hidden = !isPDF() || list !== 'toc'
+    if (list === 'toc') return showTOC()
+    const mine = marks.filter(m => m.type === list)
+    const detail = m => [m.chapter, m.place].filter(Boolean).join(' · ')
+    const open = m => () => { $('toc').close(); goToMark(m) }
+    $('toc-list').replaceChildren(...!mine.length ? [el('p', { class: 'none' }, list === 'bookmark'
+        ? 'No bookmarks yet. Tap the ribbon at the top of the screen to mark a page.'
+        : 'No highlights yet. Hold a finger on a word, then pick a color.')]
+    : list === 'bookmark' ? mine.map(m => el('div', { class: 'item' },
+        el('button', { onclick: open(m) }, m.text ? el('q', {}, m.text) : m.place, el('small', {}, m.text ? detail(m) : m.chapter)),
+        el('button', { class: 'icon-btn', 'aria-label': `Remove bookmark, ${detail(m)}`, onclick: () => { removeMark(m); showList() } }, icon('close'))))
+    : [el('button', { class: 'text-btn', style: 'padding:0', onclick: () => copy(asText($('bar-title').textContent, mine)) }, 'Copy all highlights'),
+        ...mine.map(m => el('div', { class: 'item colored', style: `--c:${COLORS[m.color]}` },
+            el('button', { onclick: open(m) }, el('q', {}, m.text), m.note ? el('em', {}, m.note) : null, el('small', {}, detail(m))),
+            el('button', { class: 'icon-btn', 'aria-label': 'Edit highlight', onclick: () => editMark(m) }, icon('more'))))])
+    $('toc-list').scrollTop = 0
+}
+for (const b of document.querySelectorAll('[data-list]')) b.onclick = () => { list = b.dataset.list; showList() }
 const openTOC = () => {
+    $('toc').showModal()
+    showList()
+}
+const showTOC = () => {
     const items = []
     const walk = (list, d) => {
         for (const item of list) {
@@ -288,11 +639,9 @@ const openTOC = () => {
         }
     }
     walk(book?.toc ?? [], 0)
-    $('go-page').hidden = !isPDF()
     $('go-page-input').value = ''
     $('toc-list').replaceChildren(...items.length ? items
         : [el('p', { class: 'none' }, 'This book has no table of contents. Use the slider to move around.')])
-    $('toc').showModal()
     $('toc-list').querySelector('[aria-current]')?.scrollIntoView({ block: 'center' })
 }
 
@@ -352,7 +701,10 @@ export const open = async id => {
         v.addEventListener('relocate', onRelocate)
         v.addEventListener('link', rememberPlace)
         v.addEventListener('swipe', e => turn(e.detail))
+        // the chapter's own drawing layer is attached right after this event
+        v.addEventListener('create-overlay', () => queueMicrotask(drawMarks))
         listenForTaps(v, () => 0)
+        marks = meta.marks ?? []
         applyLayout()
         await applyStyle()
         await v.init({ lastLocation: meta.cfi })
@@ -360,6 +712,8 @@ export const open = async id => {
         if (!location_) throw new Error('This book couldn’t be displayed.')
         bookId = id
         $('bar-title').textContent = meta.title
+        drawMarks()
+        updateBookmark()
         $('loading').hidden = true
         localStorage.setItem('folio-open', id)
         await store.updateBook(id, { opened: Date.now(), ...(meta.progress ? {} : { progress: location_.fraction }) })
@@ -375,6 +729,13 @@ export const open = async id => {
 const teardown = () => {
     clearTimeout(saveTimer)
     saveTimer = null
+    clearTimeout(selectTimer)
+    clearTimeout(searchTimer)
+    marks = []
+    hideSelectBar()
+    endSearch()
+    $('page-ribbon').hidden = true
+    list = 'toc'
     try { view?.close() } catch (e) { console.warn(e) }
     view?.remove()
     try { book?.destroy?.() } catch (e) { console.warn(e) }

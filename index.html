@@ -25,6 +25,11 @@
   <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></symbol>
   <symbol id="i-more" viewBox="0 0 24 24"><path d="M5 12h.01M12 12h.01M19 12h.01" stroke-width="2.6"/></symbol>
   <symbol id="i-share" viewBox="0 0 24 24"><path d="M12 15V4M8 7.5L12 3.5l4 4M7 11H5.5v9h13v-9H17"/></symbol>
+  <symbol id="i-mark" viewBox="0 0 24 24"><path d="M7 4h10v16l-5-4-5 4z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l5 5"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-look" viewBox="0 0 24 24"><path d="M3 18L8 6l5 12M4.7 14h6.6M14.5 18l3-7 3 7M15.5 16h4"/></symbol>
   <symbol id="i-moon" viewBox="0 0 24 24"><path d="M19.5 14.5A8 8 0 0 1 9.5 4.5a8 8 0 1 0 10 10z"/></symbol>
 </svg>
 
@@ -32,6 +37,7 @@
   <header class="lib-head">
     <h1>Folio</h1>
     <button id="sort" class="text-btn" aria-label="Sort books">Recent</button>
+    <button id="lib-more" class="icon-btn" aria-label="Backup and restore"><svg><use href="#i-more"/></svg></button>
     <button id="import" class="icon-btn solid" aria-label="Add books"><svg><use href="#i-plus"/></svg></button>
   </header>
   <aside id="install" hidden>
@@ -52,6 +58,7 @@
 <div id="reader" hidden>
   <div id="stage"></div>
   <div id="run-head" aria-hidden="true"></div>
+  <i id="page-ribbon" aria-hidden="true" hidden></i>
   <button id="run-foot" aria-label="Change what the footer shows"></button>
   <button id="next-chapter" class="pill" hidden>Next chapter</button>
   <div id="loading" hidden><span>Opening…</span></div>
@@ -59,6 +66,7 @@
   <header id="bar-top" class="bar" inert>
     <button id="close-book" class="icon-btn" aria-label="Back to library"><svg><use href="#i-back"/></svg></button>
     <div id="bar-title"></div>
+    <button id="bookmark" class="icon-btn" aria-label="Bookmark this page" aria-pressed="false"><svg><use href="#i-mark"/></svg></button>
     <button id="quick-theme" class="icon-btn" aria-label="Switch between day and night page"><svg><use href="#i-moon"/></svg></button>
   </header>
   <footer id="bar-bottom" class="bar" inert>
@@ -67,13 +75,32 @@
     <input id="seek" type="range" min="0" max="1" step="0.001" aria-label="Position in book">
     <div class="bar-row">
       <button id="open-toc" class="bar-btn"><svg><use href="#i-list"/></svg>Contents</button>
-      <button id="open-look" class="bar-btn"><b class="aa">Aa</b>Appearance</button>
+      <button id="open-search" class="bar-btn"><svg><use href="#i-search"/></svg>Search</button>
+      <button id="open-look" class="bar-btn"><svg><use href="#i-look"/></svg>Appearance</button>
     </div>
   </footer>
+  <div id="find-bar" class="float" role="toolbar" aria-label="Search matches" hidden>
+    <button id="find-prev" class="icon-btn" aria-label="Previous match"><svg><use href="#i-back"/></svg></button>
+    <button id="find-count" aria-label="Show all matches"></button>
+    <button id="find-next" class="icon-btn" aria-label="Next match"><svg><use href="#i-next"/></svg></button>
+    <button id="find-close" class="icon-btn" aria-label="End search"><svg><use href="#i-close"/></svg></button>
+  </div>
+  <div id="select-bar" class="float" role="toolbar" aria-label="Selected text" hidden>
+    <span class="dots" id="select-dots"></span>
+    <button id="select-note" class="text-btn">Note</button>
+    <button id="select-copy" class="text-btn">Copy</button>
+  </div>
 </div>
 
-<dialog id="toc" class="sheet tall" aria-labelledby="toc-h">
-  <header><h2 id="toc-h">Contents</h2><button class="text-btn" data-close>Done</button></header>
+<dialog id="toc" class="sheet tall" aria-label="Contents, bookmarks and highlights">
+  <header>
+    <div class="tabs" role="tablist">
+      <button role="tab" data-list="toc">Contents</button>
+      <button role="tab" data-list="bookmark">Bookmarks</button>
+      <button role="tab" data-list="highlight">Highlights</button>
+    </div>
+    <button class="text-btn" data-close>Done</button>
+  </header>
   <form id="go-page" hidden><label for="go-page-input">Go to page</label><input id="go-page-input" inputmode="text" enterkeyhint="go" autocomplete="off" autocapitalize="off"><button class="text-btn">Go</button></form>
   <div class="sheet-body" id="toc-list"></div>
 </dialog>
@@ -90,6 +117,22 @@
   <div class="sheet-body" id="look-body"></div>
 </dialog>
 
+<dialog id="search" class="sheet tall" aria-label="Search in book">
+  <form id="search-form"><input id="search-input" type="search" placeholder="Search in book" enterkeyhint="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="Search in book"><button type="button" class="text-btn" data-close>Done</button></form>
+  <p id="search-status" role="status"></p>
+  <div class="sheet-body" id="search-list"></div>
+</dialog>
+
+<dialog id="mark" class="sheet tall" aria-labelledby="mark-h">
+  <header><h2 id="mark-h">Highlight</h2><button class="text-btn" data-close>Done</button></header>
+  <div class="sheet-body">
+    <span class="dots" id="mark-dots"></span>
+    <textarea id="mark-note" rows="4" placeholder="Add a note" aria-label="Note"></textarea>
+    <blockquote id="mark-text"></blockquote>
+    <div class="menu-list"><button id="mark-copy">Copy text</button><button id="mark-delete" class="danger">Delete highlight</button></div>
+  </div>
+</dialog>
+
 <dialog id="menu" class="sheet" aria-labelledby="menu-h">
   <header><h2 id="menu-h"></h2><button class="text-btn" data-close>Cancel</button></header>
   <div class="sheet-body menu-list" id="menu-list"></div>
@@ -97,6 +140,7 @@
 
 <div id="toast" role="status" hidden></div>
 <input id="file" type="file" multiple hidden accept=".epub,.pdf,.txt,application/epub+zip,application/pdf,text/plain">
+<input id="restore-file" type="file" hidden accept=".zip,application/zip">
 <noscript>Folio needs JavaScript.</noscript>
 </body>
 </html>
