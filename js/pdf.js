@@ -247,6 +247,14 @@ class PDFView extends HTMLElement {
         const { s, c } = this.#dims[page]
         return { page, px: c.x + (x - this.#left(page)) / s, py: c.y + (y - this.#tops[page]) / s }
     }
+    // The top left of the screen, measured from the page in the middle of it.
+    // Unlike the page at the very top, that one stays put when the trimmed
+    // height of an earlier page becomes known.
+    #hold() {
+        const page = this.#pageAt((this.start + this.end) / 2)
+        const { s, c } = this.#dims[page]
+        return { page, px: c.x + (this.scrollLeft - this.#left(page)) / s, py: c.y + (this.start - this.#tops[page]) / s }
+    }
     #pin({ page, px, py }, cx, cy) {
         const { s, c } = this.#dims[page]
         const top = this.#tops[page] + (py - c.y) * s - cy
@@ -255,7 +263,7 @@ class PDFView extends HTMLElement {
         if (Math.abs(this.scrollLeft - left) > .5) this.scrollLeft = left
     }
     #relayout() {
-        const spot = this.#spot(0, 0)
+        const spot = this.#hold()
         this.#layout()
         this.#pin(spot, 0, 0)
         this.#update()
@@ -347,7 +355,7 @@ class PDFView extends HTMLElement {
         const c = this.#crop(i), o = before.c
         if (Math.abs(c.w - o.w) + Math.abs(c.h - o.h) + Math.abs(c.x - o.x) + Math.abs(c.y - o.y) < .5) return
         if (this.#gesture || this.#slides) return // settle it once the page is still
-        const spot = this.#spot(0, 0)
+        const spot = this.#hold()
         this.#layout()
         this.#pin(spot, 0, 0)
     }
@@ -512,13 +520,14 @@ class PDFView extends HTMLElement {
     }
     #report() {
         if (this.#closed || !this.#width) return
-        const { page, px, py } = this.#spot(0, 0)
+        const { page, py } = this.#spot(0, 0)
+        const at = this.#hold()
         const now = this.#pageAt((this.start + this.end) / 2)
         const { c } = this.#dims[page]
         const within = clamp((py - c.y) / c.h, 0, 1)
         const label = this.#book.labels?.[now]
         this.dispatchEvent(new CustomEvent('relocate', { detail: {
-            cfi: `pdf:${page}:${py.toFixed(1)}:${px.toFixed(1)}:${this.zoom.toFixed(3)}`,
+            cfi: `pdf:${at.page}:${at.py.toFixed(1)}:${at.px.toFixed(1)}:${this.zoom.toFixed(3)}`,
             fraction: this.atEnd ? 1 : Math.min(.998, (page + within) / this.#n),
             tocItem: this.#outline.findLast(o => o.page <= now)?.item,
             pageText: label && label !== String(now + 1)
@@ -546,7 +555,7 @@ class PDFView extends HTMLElement {
 
     configure() {
         if (!this.#width) return
-        const spot = this.#spot(0, 0)
+        const spot = this.#hold()
         this.#index = spot.page
         this.#layout()
         this.#pin(spot, 0, 0)
