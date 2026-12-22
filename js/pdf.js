@@ -716,6 +716,7 @@ class PDFView extends HTMLElement {
             page: now,
             fraction: this.atEnd ? 1 : Math.min(.998, (page + within) / this.#n),
             tocItem: this.#outline.findLast(o => o.page <= now)?.item,
+            pageShort: label || String(now + 1),
             pageText: label && label !== String(now + 1)
                 ? `Page ${label} (${now + 1} of ${this.#n})` : `Page ${now + 1} of ${this.#n}`,
         } }))

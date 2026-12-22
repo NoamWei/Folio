@@ -198,10 +198,13 @@ export const render = async () => {
     const hero = last && [await makeCover(last, () => openBook(last.id)), el('div', {},
         el('h2', {}, last.title),
         el('p', {}, [percent(last.progress), last.chapter || last.author].filter(Boolean).join(' · ')),
-        el('button', { class: 'primary', onclick: () => openBook(last.id) }, 'Continue'))]
-    const cards = await Promise.all(books.map(async b => el('article', { class: 'book' },
+        el('div', { class: 'row-btns' },
+            el('button', { class: 'primary', onclick: () => openBook(last.id) }, 'Continue'),
+            el('button', { class: 'icon-btn', 'aria-label': `Options for ${last.title}`, onclick: () => bookMenu(last) }, icon('more'))))]
+    // the book at the top needn't show twice, unless the shelf is in a fixed order
+    const shelf = settings.sort === 'recent' ? books.filter(b => b !== last) : books
+    const cards = await Promise.all(shelf.map(async b => el('article', { class: 'book' },
         await makeCover(b, () => openBook(b.id)),
-        b.hasCover ? null : el('div', { class: 'name' }, b.title),
         el('div', { class: 'meta' },
             b.finished ? 'Finished' : b.opened ? percent(b.progress) : 'New',
             el('button', { class: 'icon-btn', 'aria-label': `Options for ${b.title}`, onclick: () => bookMenu(b) }, icon('more'))))))

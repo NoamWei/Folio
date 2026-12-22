@@ -52,14 +52,15 @@ button:active { opacity: .6; }
 
 #continue { display: grid; grid-template-columns: 104px 1fr; gap: 18px; align-items: center; margin-bottom: 30px; cursor: pointer; }
 #continue h2 { font: 600 1.3rem/1.22 var(--serif); margin: 0 0 4px; text-wrap: balance; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+#continue { position: relative; }
+#continue .row-btns { display: flex; align-items: center; gap: 6px; margin-top: 12px; }
 #continue p { margin: 0; color: var(--soft); font-size: .92rem; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-#continue .primary { min-height: 44px; margin-top: 12px; padding: 0 20px; border-radius: 12px; }
+#continue .primary { min-height: 44px; padding: 0 20px; border-radius: 12px; }
 
 #grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(98px, 1fr)); gap: 24px 18px; }
 .book { min-width: 0; }
 .book .meta { display: flex; align-items: center; justify-content: space-between; color: var(--soft); font-size: .82rem; font-variant-numeric: tabular-nums; margin: 0 -10px 0 0; }
 .book .icon-btn { height: 40px; }
-.book .name { font-size: .88rem; line-height: 1.25; margin: 8px 0 -4px; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
 
 #empty { text-align: center; padding: 9vh 0 6vh; }
 #empty h2 { font: 600 1.4rem/1.2 var(--serif); margin: 22px 0 6px; }
@@ -72,7 +73,7 @@ button:active { opacity: .6; }
 
 /* Reader */
 #reader { position: fixed; inset: 0; background: var(--page); color: var(--page-ink); overflow: hidden; }
-#stage { position: absolute; inset: calc(var(--st) + 24px) var(--sr) calc(max(var(--sb), 8px) + 22px) var(--sl); transition: opacity .11s; }
+#stage { position: absolute; inset: calc(var(--st) + 10px) var(--sr) calc(max(var(--sb), 8px) + 18px) var(--sl); transition: opacity .11s; }
 #stage.fade { opacity: 0; }
 #stage foliate-view { display: block; width: 100%; height: 100%; }
 #stage foliate-view::part(head), #stage foliate-view::part(foot) { display: none; }
@@ -100,9 +101,8 @@ folio-pdf::-webkit-scrollbar { display: none; }
 .pdf-page[data-failed]::after { content: "This page can’t be shown"; position: absolute; inset: 40% 0 auto; text-align: center; opacity: .6; }
 #go-page { display: flex; align-items: center; gap: 12px; padding: 0 10px 8px 20px; border-bottom: 1px solid var(--line); }
 #go-page input { flex: 1; min-width: 0; height: 40px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); padding: 0 12px; font-size: 1rem; -webkit-user-select: text; user-select: text; }
-#run-head, #run-foot { position: absolute; left: calc(var(--sl) + 24px); right: calc(var(--sr) + 24px); font-size: .72rem; line-height: 24px; text-align: center;
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--page-ink); opacity: .62; font-variant-numeric: tabular-nums; }
-#run-head { top: calc(var(--st) + 4px); pointer-events: none; }
+#run-foot { position: absolute; left: calc(var(--sl) + 24px); right: calc(var(--sr) + 24px); font-size: .72rem; line-height: 24px; text-align: center;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--page-ink); opacity: .5; font-variant-numeric: tabular-nums; }
 #run-foot { bottom: max(var(--sb) - 6px, 4px); height: 30px; line-height: 30px; }
 #loading { position: absolute; inset: 0; display: grid; place-items: center; opacity: .6; }
 .pill { background: var(--accent); color: var(--on-accent); min-height: 44px; padding: 0 20px; border-radius: 22px; font-weight: 600; font-size: .92rem; }
@@ -126,7 +126,7 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 26px;
 
 #bookmark[aria-pressed=true] { color: var(--ribbon); }
 #bookmark[aria-pressed=true] svg { fill: currentColor; }
-#page-ribbon { position: absolute; top: 0; right: calc(var(--sr) + 14px); width: 13px; height: calc(var(--st) + 30px); background: var(--ribbon); pointer-events: none;
+#page-ribbon { position: absolute; top: 0; right: calc(var(--sr) + 14px); width: 12px; height: calc(var(--st) + 22px); background: var(--ribbon); pointer-events: none;
   clip-path: polygon(0 0, 100% 0, 100% 100%, 50% calc(100% - 6px), 0 100%); }
 .float { position: absolute; z-index: 3; left: 50%; transform: translateX(-50%); bottom: calc(max(var(--sb), 8px) + 34px); display: flex; align-items: center; gap: 2px;
   background: var(--card); color: var(--ink); border-radius: 26px; padding: 4px 6px; box-shadow: 0 0 0 .5px var(--line), 0 6px 26px #0004; white-space: nowrap; }

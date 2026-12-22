@@ -227,14 +227,13 @@ addEventListener('pagehide', () => { if (saveTimer) save() })
 
 const updateRunning = () => {
     if (!location_) return
-    const { fraction, tocItem, time, pageText } = location_
+    const { fraction, tocItem, time, pageText, pageShort } = location_
     const r = view.renderer
     const chapter = tocItem?.label?.trim() ?? ''
-    $('run-head').textContent = chapter
     const paged = !isPDF() && settings.flow === 'paginated' && r.pages > 2
     $('run-foot').textContent = {
-        chapter: pageText ?? (paged ? `${Math.min(r.pages - 2, Math.max(1, r.page))} of ${r.pages - 2} in this section` : percent(fraction)),
-        time: time ? `About ${minutes(time.total)} left in book` : percent(fraction),
+        chapter: pageShort ?? (paged ? `${Math.min(r.pages - 2, Math.max(1, r.page))} / ${r.pages - 2}` : percent(fraction)),
+        time: time ? `${minutes(time.total)} left` : percent(fraction),
         percent: percent(fraction),
         none: '',
     }[settings.footer]
@@ -675,7 +674,7 @@ export const open = async id => {
     reader.hidden = false
     $('library').inert = true
     $('loading').hidden = false
-    for (const x of ['run-head', 'run-foot', 'bar-title', 'where-chapter', 'where-percent']) $(x).textContent = ''
+    for (const x of ['run-foot', 'bar-title', 'where-chapter', 'where-percent']) $(x).textContent = ''
     showBars(false)
     try {
         const [meta, data] = await Promise.all([store.getBook(id), store.getFile(id)])

@@ -23,7 +23,9 @@ const offline = async () => {
     // true while a new version is replacing one that was already running
     let updating = false
     navigator.serviceWorker.addEventListener('controllerchange', () => { if (updating) location.reload() })
-    status.textContent = navigator.serviceWorker.controller ? 'Ready to use offline' : 'Saving Folio for offline use…'
+    // worth saying once, on the first launch; after that only problems matter
+    const known = !!navigator.serviceWorker.controller
+    status.textContent = known ? '' : 'Saving Folio for offline use…'
     try {
         const reg = await navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' })
         const offer = () => {
@@ -45,7 +47,7 @@ const offline = async () => {
             if (document.visibilityState === 'visible') reg.update().catch(() => {})
         })
         await navigator.serviceWorker.ready
-        status.textContent = 'Ready to use offline'
+        if (!known) status.textContent = 'Ready to use offline'
     } catch (e) {
         // with the source gone or no connection, the installed copy carries on
         console.warn(e)
