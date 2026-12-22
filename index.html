@@ -42,7 +42,7 @@
   <section id="empty" hidden>
     <div class="empty-art" aria-hidden="true"><i></i><i></i><i></i></div>
     <h2>Your shelf is empty</h2>
-    <p>Add EPUB or TXT files from the Files app. They stay on this device.</p>
+    <p>Add EPUB, PDF or TXT files from the Files app. They stay on this device.</p>
     <button class="primary" id="import-empty">Add books</button>
   </section>
   <section id="grid" aria-label="Books"></section>
@@ -74,6 +74,7 @@
 
 <dialog id="toc" class="sheet tall" aria-labelledby="toc-h">
   <header><h2 id="toc-h">Contents</h2><button class="text-btn" data-close>Done</button></header>
+  <form id="go-page" hidden><label for="go-page-input">Go to page</label><input id="go-page-input" inputmode="text" enterkeyhint="go" autocomplete="off" autocapitalize="off"><button class="text-btn">Go</button></form>
   <div class="sheet-body" id="toc-list"></div>
 </dialog>
 
@@ -95,7 +96,7 @@
 </dialog>
 
 <div id="toast" role="status" hidden></div>
-<input id="file" type="file" multiple hidden accept=".epub,.txt,application/epub+zip,text/plain">
+<input id="file" type="file" multiple hidden accept=".epub,.pdf,.txt,application/epub+zip,application/pdf,text/plain">
 <noscript>Folio needs JavaScript.</noscript>
 </body>
 </html>

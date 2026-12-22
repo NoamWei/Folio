@@ -32,6 +32,7 @@ const DEFAULTS = {
     font: 'literata', size: 19, line: 1.5, letter: 0, justify: false, hyphens: true,
     paragraphs: 'book', margin: 8, vmargin: 20,
     flow: 'paginated', turn: 'slide', columns: true, zones: 'standard',
+    pdfFlow: 'scrolled', pdfCrop: true, pdfTheme: true,
     footer: 'chapter', awake: true, sort: 'recent',
 }
 const KEY = 'folio-settings'

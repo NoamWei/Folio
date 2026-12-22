@@ -11,13 +11,17 @@ const text = x => !x ? '' : typeof x === 'string' ? x : x[Object.keys(x)[0]] ?? 
 const people = x => [x].flat().filter(Boolean)
     .map(p => typeof p === 'string' ? p : text(p.name)).filter(Boolean).join(', ')
 
-export const parse = (format, data, name) => format === 'txt'
-    ? makeTextBook(data, name) : makeBook(new File([data], name))
+export const parse = async (format, data, name) => format === 'txt' ? makeTextBook(data, name)
+    : format === 'pdf' ? (await import('./pdf.js')).makePDF(data, name)
+    : makeBook(new File([data], name))
 
 const isZip = data => {
     const b = new Uint8Array(data, 0, Math.min(4, data.byteLength))
     return b[0] === 0x50 && b[1] === 0x4b
 }
+
+// some PDFs have a few stray bytes before the header
+const isPDF = data => new TextDecoder('latin1').decode(new Uint8Array(data, 0, Math.min(1024, data.byteLength))).includes('%PDF-')
 
 const thumbnail = async blob => {
     const url = URL.createObjectURL(blob)
@@ -38,14 +42,15 @@ const thumbnail = async blob => {
 const addOne = async file => {
     const data = await file.arrayBuffer()
     if (!data.byteLength) throw new Error('The file is empty.')
-    const format = isZip(data) ? 'epub' : /\.(txt|text)$/i.test(file.name) ? 'txt' : null
-    if (!format) throw new Error('Folio opens EPUB and TXT files.')
+    const format = isZip(data) ? 'epub' : isPDF(data) ? 'pdf' : /\.(txt|text)$/i.test(file.name) ? 'txt' : null
+    if (!format) throw new Error('Folio opens EPUB, PDF and TXT files.')
     const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', data))
     const id = Array.from(hash.slice(0, 16), b => b.toString(16).padStart(2, '0')).join('')
     if (await store.getBook(id)) return 'duplicate'
 
-    const book = await Promise.resolve().then(() => parse(format, data, file.name)).catch(e => {
-        throw format === 'txt' ? e : new Error('This EPUB is damaged or copy-protected.', { cause: e })
+    // the PDF engine takes over the bytes it is given, so hand it its own copy
+    const book = await parse(format, format === 'pdf' ? await file.arrayBuffer() : data, file.name).catch(e => {
+        throw format !== 'epub' ? e : new Error('This EPUB is damaged or copy-protected.', { cause: e })
     })
     if (!book.sections?.length) throw new Error('This book has no readable pages.')
     const cover = await Promise.resolve(book.getCover?.())
@@ -121,6 +126,10 @@ const bookMenu = book => menu(book.title, [
         : { label: 'Mark as finished', run: () => patch(book, { finished: true }) },
     ...(book.progress ? [{ label: 'Start over', run: () => patch(book,
         { progress: 0, cfi: null, chapter: '', finished: false }) }] : []),
+    { label: 'Rename…', run: () => {
+        const title = prompt('Book title', book.title)?.trim()
+        if (title) patch(book, { title })
+    } },
     { label: 'Delete from Folio…', danger: true, run: () => menu('Delete this book and your place in it?', [
         { label: `Delete “${book.title}”`, danger: true, run: async () => {
             await store.deleteBook(book.id)

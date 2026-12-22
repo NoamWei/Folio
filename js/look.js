@@ -1,6 +1,6 @@
 import { $, el } from './ui.js'
 import { settings, set, resetText, themeKey, currentTheme, contrast, THEMES, FONTS } from './settings.js'
-import { showBars } from './reader.js'
+import { showBars, kind } from './reader.js'
 
 let tab = 'page'
 
@@ -34,6 +34,13 @@ const slider = (label, key, min, max, step, format) => {
     return el('label', { class: 'row' }, el('span', {}, label), el('span', { class: 'slider' }, input), out)
 }
 
+const common = () => [
+    group('Tap to turn', seg('zones', [['standard', 'Sides'], ['onehand', 'One hand'], ['off', 'Off']])),
+    group('Footer', seg('footer', [['chapter', 'Page'],
+        ...(kind() === 'pdf' ? [] : [['time', 'Time']]), ['percent', '%'], ['none', 'Off']])),
+    row('Keep screen on', toggle('awake')),
+]
+
 const pages = {
     page: () => {
         const active = settings[themeKey()]
@@ -55,6 +62,8 @@ const pages = {
             check()
             out.push(color('Page color', 'bg'), color('Text color', 'fg'), warning)
         }
+        if (kind() === 'pdf') out.push(row('Color PDF pages', toggle('pdfTheme'),
+            'Turn off to see pages as they were printed'))
         out.push(row('Match iPhone appearance', toggle('autoTheme', render),
             'Keeps one page color for light mode and another for dark mode'))
         return out
@@ -73,7 +82,12 @@ const pages = {
         row('Hyphenate', toggle('hyphens')),
         el('button', { class: 'text-btn', style: 'padding:0', onclick: () => { resetText(); render() } }, 'Reset text and margins'),
     ],
-    layout: () => [
+    layout: () => kind() === 'pdf' ? [
+        group('Reading', seg('pdfFlow', [['scrolled', 'Scroll'], ['paginated', 'Pages']])),
+        row('Trim margins', toggle('pdfCrop'), 'Makes the text larger by hiding empty edges'),
+        group('Page turn', seg('turn', [['slide', 'Slide'], ['fade', 'Fade'], ['none', 'None']])),
+        ...common(),
+    ] : [
         group('Reading', seg('flow', [['paginated', 'Pages'], ['scrolled', 'Scroll']])),
         ...(settings.flow === 'paginated' ? [
             group('Page turn', seg('turn', [['slide', 'Slide'], ['fade', 'Fade'], ['none', 'None']])),
@@ -81,13 +95,14 @@ const pages = {
         ] : []),
         slider('Side margins', 'margin', 3, 18, 1, v => `${v}%`),
         slider('Top and bottom', 'vmargin', 0, 70, 2, v => String(v)),
-        group('Tap to turn', seg('zones', [['standard', 'Sides'], ['onehand', 'One hand'], ['off', 'Off']])),
-        group('Footer', seg('footer', [['chapter', 'Page'], ['time', 'Time'], ['percent', '%'], ['none', 'Off']])),
-        row('Keep screen on', toggle('awake')),
+        ...common(),
     ],
 }
 
 const render = () => {
+    const pdf = kind() === 'pdf'
+    document.querySelector('[data-tab=text]').hidden = pdf // a PDF has fixed type
+    if (pdf && tab === 'text') tab = 'page'
     for (const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-selected', String(b.dataset.tab === tab))
     $('look-body').replaceChildren(...pages[tab]())
 }

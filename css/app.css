@@ -76,6 +76,15 @@ button:active { opacity: .6; }
 #stage.fade { opacity: 0; }
 #stage foliate-view { display: block; width: 100%; height: 100%; }
 #stage foliate-view::part(head), #stage foliate-view::part(foot) { display: none; }
+folio-pdf { display: block; position: relative; width: 100%; height: 100%; overflow: auto; -webkit-overflow-scrolling: touch;
+  touch-action: pan-x pan-y; overscroll-behavior: contain; scrollbar-width: none; }
+folio-pdf::-webkit-scrollbar { display: none; }
+.pdf-content { position: relative; overflow: hidden; }
+.pdf-page { position: absolute; }
+.pdf-page canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+.pdf-page[data-failed]::after { content: "This page can’t be shown"; position: absolute; inset: 40% 0 auto; text-align: center; opacity: .6; }
+#go-page { display: flex; align-items: center; gap: 12px; padding: 0 10px 8px 20px; border-bottom: 1px solid var(--line); }
+#go-page input { flex: 1; min-width: 0; height: 40px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); padding: 0 12px; font-size: 1rem; -webkit-user-select: text; user-select: text; }
 #run-head, #run-foot { position: absolute; left: calc(var(--sl) + 24px); right: calc(var(--sr) + 24px); font-size: .72rem; line-height: 24px; text-align: center;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--page-ink); opacity: .62; font-variant-numeric: tabular-nums; }
 #run-head { top: calc(var(--st) + 4px); pointer-events: none; }
@@ -128,7 +137,7 @@ input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 26px;
 .swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 10px; margin: 6px 0 12px; }
 .swatch { min-height: 60px; border-radius: 12px; border: 1px solid var(--line); font: 500 .98rem var(--serif); }
 [aria-pressed=true].swatch, [aria-pressed=true].font { outline: 2.5px solid var(--accent); outline-offset: 2px; }
-.row { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 54px; }
+.row { display: flex; align-items: center; justify-content: space-between; gap: 14px; min-height: 54px; padding: 6px 0; }
 .row + .row { border-top: 1px solid var(--line); }
 .row > span:first-child { flex: none; }
 .row small { display: block; color: var(--soft); max-width: 25ch; }

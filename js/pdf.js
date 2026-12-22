@@ -1,0 +1,616 @@
+// PDF pages for the reader: vertical scroll or page by page, pinch zoom that
+// stays sharp, trimmed margins, theme colors and tappable links.
+import * as pdfjs from '../vendor/pdfjs/pdf.min.js'
+import { settings, currentTheme } from './settings.js'
+
+const asset = path => new URL(`../vendor/pdfjs/${path}`, import.meta.url).href
+pdfjs.GlobalWorkerOptions.workerSrc = asset('pdf.worker.min.js')
+
+const GAP = 10
+const MAX_ZOOM = 6
+// iOS drops canvases that are too big, so large pages get a base picture of
+// limited size plus a sharp picture of just the part on screen
+const MAX_PIXELS = 5_000_000
+const clamp = (x, a, b) => Math.max(a, Math.min(b, x))
+const JUNK_TITLE = /\.(dvi|tex|pdf|docx?|indd|qxd|ps)$|^untitled|^microsoft word|^[\W\d_]*$/i
+
+export const makePDF = async (data, name) => {
+    const task = pdfjs.getDocument({
+        data: new Uint8Array(data), verbosity: 0,
+        standardFontDataUrl: asset('standard_fonts/'), wasmUrl: asset('wasm/'),
+    })
+    let doc
+    try { doc = await task.promise }
+    catch (e) {
+        task.destroy()
+        throw new Error(e.name === 'PasswordException'
+            ? 'This PDF is protected with a password.' : 'This PDF is damaged or can’t be read.', { cause: e })
+    }
+    const info = await doc.getMetadata().then(m => m.info, () => ({}))
+    const title = info.Title?.trim()
+    const toItems = list => (list ?? []).map(o => ({
+        label: o.title, href: { dest: o.dest }, subitems: o.items?.length ? toItems(o.items) : null }))
+    return {
+        doc,
+        sections: Array(doc.numPages),
+        metadata: {
+            title: title && title.length > 2 && !JUNK_TITLE.test(title)
+                ? title : name.replace(/\.pdf$/i, '').replace(/_+/g, ' ').trim(),
+            author: info.Author ?? '',
+        },
+        toc: toItems(await doc.getOutline().catch(() => null)),
+        labels: await doc.getPageLabels().catch(() => null),
+        getCover: async () => {
+            const page = await doc.getPage(1)
+            const { width } = page.getViewport({ scale: 1 })
+            const canvas = document.createElement('canvas')
+            const viewport = page.getViewport({ scale: 480 / width })
+            canvas.width = viewport.width
+            canvas.height = viewport.height
+            await page.render({ canvas, viewport }).promise
+            return new Promise(r => canvas.toBlob(r, 'image/jpeg', .9))
+        },
+        destroy: () => task.destroy(),
+    }
+}
+
+// The box around everything printed on a page, in page units
+const findContent = async page => {
+    const full = page.getViewport({ scale: 1 })
+    const scale = 260 / full.width
+    const viewport = page.getViewport({ scale })
+    const canvas = document.createElement('canvas')
+    const w = canvas.width = Math.floor(viewport.width)
+    const h = canvas.height = Math.floor(viewport.height)
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })
+    await page.render({ canvas: null, canvasContext: ctx, viewport }).promise
+    const { data } = ctx.getImageData(0, 0, w, h)
+    canvas.width = 0
+    const lum = i => data[i * 4] * .3 + data[i * 4 + 1] * .59 + data[i * 4 + 2] * .11
+    // the page color is the middle value of four points near the corners
+    const paper = [[3, 3], [w - 4, 3], [3, h - 4], [w - 4, h - 4]]
+        .map(([x, y]) => lum(y * w + x)).sort((a, b) => a - b)[2]
+    let x0 = w, x1 = -1, y0 = h, y1 = -1
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+        if (Math.abs(lum(y * w + x) - paper) < 28) continue
+        if (x < x0) x0 = x
+        if (x > x1) x1 = x
+        if (y < y0) y0 = y
+        if (y > y1) y1 = y
+    }
+    if (x1 < 0) return null // blank page
+    return { x: x0 / scale, y: y0 / scale, r: (x1 + 1) / scale, b: (y1 + 1) / scale }
+}
+const union = (a, b) => !a ? b : !b ? a : {
+    x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), r: Math.max(a.r, b.r), b: Math.max(a.b, b.b) }
+
+class PDFView extends HTMLElement {
+    isPDF = true
+    renderer = this
+    zoom = 1
+    #book; #doc; #n
+    #sizes = [] // natural size of each page, once known
+    #boxes = [] // printed area of each page, once known
+    #trim = null // shared trim for odd and even pages
+    #tops = []; #dims = []
+    #content; #els = new Map()
+    #index = 0 // shown page in page-by-page mode
+    #anchor = { page: 0, y: 0, x: 0 }
+    #links = new Map()
+    #outline = []
+    #run = 0; #painting = false
+    #timer; #resize; #gesture; #closed = false
+    #width = 0; #height = 0
+    #paged = false // the mode of the current layout, which can lag behind the setting
+
+    async open(book, saved) {
+        this.#book = book
+        this.#doc = book.doc
+        this.#n = book.doc.numPages
+        this.#trim = saved?.trim ?? null
+        this.#content = document.createElement('div')
+        this.#content.className = 'pdf-content'
+        this.append(this.#content)
+        this.#sizes[0] = await this.#sizeOf(await this.#doc.getPage(1))
+        // the first page is often a cover, so take the usual size from inside
+        const middle = Math.floor(this.#n / 2)
+        this.#sizes[middle] ??= await this.#sizeOf(await this.#doc.getPage(middle + 1))
+        this.usual = this.#sizes[middle]
+        if (!this.#trim) {
+            this.#trim = await this.#measureTrim()
+            this.dispatchEvent(new CustomEvent('trim', { detail: this.#trim }))
+        }
+        this.addEventListener('scroll', () => this.#onScroll(), { passive: true })
+        this.addEventListener('touchstart', e => this.#touchStart(e), { passive: false })
+        this.addEventListener('touchmove', e => this.#touchMove(e), { passive: false })
+        this.addEventListener('touchend', e => this.#touchEnd(e))
+        this.addEventListener('touchcancel', e => this.#touchEnd(e))
+        this.addEventListener('gesturestart', e => e.preventDefault())
+        this.#resize = new ResizeObserver(() => {
+            if (this.clientWidth === this.#width && this.clientHeight === this.#height) return
+            if (this.#width && this.clientWidth) this.#relayout()
+        })
+        this.#resize.observe(this)
+        this.#resolveOutline()
+    }
+    async init({ lastLocation }) {
+        const at = this.#parse(lastLocation)
+        this.zoom = clamp(at?.zoom || 1, 1, MAX_ZOOM)
+        this.#layout()
+        await this.#jump(at ?? { page: 0, y: 0, x: 0 })
+    }
+    close() {
+        this.#closed = true
+        this.#run++
+        clearTimeout(this.#timer)
+        this.#resize?.disconnect()
+        for (const el of this.#els.values()) this.#drop(el)
+        this.#els.clear()
+    }
+
+    /* what the reader asks about the current position */
+    get size() { return this.clientHeight }
+    get viewSize() { return this.scrollHeight }
+    get start() { return this.scrollTop }
+    get end() { return this.scrollTop + this.clientHeight }
+    get atEnd() {
+        return (!this.#paged || this.#index === this.#n - 1) && this.viewSize - this.end <= 3
+    }
+    get pageCount() { return this.#n }
+
+    /* ---------- geometry ---------- */
+
+    async #sizeOf(page) {
+        const { width, height } = page.getViewport({ scale: 1 })
+        return { w: width, h: height }
+    }
+    async #measureTrim() {
+        const sides = [null, null]
+        const count = Math.min(12, this.#n)
+        for (let k = 0; k < count; k++) {
+            // skip the ends of the book, which hold covers and blank pages
+            let i = count < 12 ? k : Math.floor(this.#n * (.08 + .84 * k / count))
+            if (count === 12 && i % 2 !== k % 2) i++
+            const page = await this.#doc.getPage(i + 1)
+            const size = this.#sizes[i] = await this.#sizeOf(page)
+            if (!this.#isUsual(size)) continue
+            this.#boxes[i] = await findContent(page).catch(() => null)
+            sides[i % 2] = union(sides[i % 2], this.#boxes[i])
+        }
+        const [a, b] = [sides[0] ?? sides[1], sides[1] ?? sides[0]]
+        if (!a) return []
+        // equal widths, so the text keeps one size from page to page
+        const width = Math.max(a.r - a.x, b.r - b.x)
+        return [a, b].map(s => {
+            const grow = (width - (s.r - s.x)) / 2
+            return { ...s, x: s.x - grow, r: s.r + grow }
+        })
+    }
+    #isUsual(size) {
+        return Math.abs(size.w - this.usual.w) < 3 && Math.abs(size.h - this.usual.h) < 3
+    }
+    // the part of page `i` to show; never cuts off anything known to be printed
+    #crop(i) {
+        const { w, h } = this.#sizes[i] ?? this.usual
+        const box = this.#boxes[i]
+        const trim = this.#isUsual({ w, h }) ? this.#trim[i % 2] : box
+        if (!settings.pdfCrop || !trim) return { x: 0, y: 0, w, h }
+        const u = union(trim, box)
+        const pad = w * .014
+        const x = Math.max(0, u.x - pad), y = Math.max(0, u.y - pad)
+        return { x, y, w: Math.min(w, u.r + pad) - x, h: Math.min(h, u.b + pad) - y }
+    }
+    #layout() {
+        const W = this.#width = this.clientWidth, H = this.#height = this.clientHeight
+        const paged = this.#paged = settings.pdfFlow === 'paginated'
+        let top = 0
+        for (let i = 0; i < this.#n; i++) {
+            const c = this.#crop(i)
+            // a whole page upright, but full width when the phone is on its side
+            const fit = paged && H > W ? Math.min(W / c.w, H / c.h) : W / c.w
+            const s = fit * this.zoom
+            this.#dims[i] = { c, s, w: c.w * s, h: c.h * s }
+            this.#tops[i] = paged ? 0 : top
+            top += this.#dims[i].h + GAP
+        }
+        const shown = this.#dims[this.#index]
+        const width = Math.max(W, paged ? shown.w : W * this.zoom)
+        const height = paged ? Math.max(H, shown.h) : Math.max(H, top - GAP)
+        this.#content.style.width = `${width}px`
+        this.#content.style.height = `${height}px`
+        if (paged) this.#tops[this.#index] = Math.max(0, (H - shown.h) / 2)
+        for (const [i, el] of this.#els) this.#place(i, el)
+    }
+    #left(i) {
+        return Math.max(0, (Math.max(this.#width, this.#paged ? 0 : this.#width * this.zoom) - this.#dims[i].w) / 2)
+    }
+    #place(i, el) {
+        const d = this.#dims[i]
+        el.style.cssText = `left:${this.#left(i)}px;top:${this.#tops[i]}px;width:${d.w}px;height:${d.h}px`
+    }
+    #pageAt(y) {
+        if (this.#paged) return this.#index
+        let a = 0, b = this.#n - 1
+        while (a < b) {
+            const m = (a + b + 1) >> 1
+            if (this.#tops[m] <= y) a = m
+            else b = m - 1
+        }
+        return a
+    }
+    // a point on screen, as a spot on a page that survives any layout change
+    #spot(cx, cy) {
+        const y = this.scrollTop + cy, x = this.scrollLeft + cx
+        const page = this.#pageAt(y)
+        const { s, c } = this.#dims[page]
+        return { page, px: c.x + (x - this.#left(page)) / s, py: c.y + (y - this.#tops[page]) / s }
+    }
+    #pin({ page, px, py }, cx, cy) {
+        const { s, c } = this.#dims[page]
+        const top = this.#tops[page] + (py - c.y) * s - cy
+        const left = this.#left(page) + (px - c.x) * s - cx
+        if (Math.abs(this.scrollTop - top) > .5) this.scrollTop = top
+        if (Math.abs(this.scrollLeft - left) > .5) this.scrollLeft = left
+    }
+    #relayout() {
+        const spot = this.#spot(0, 0)
+        this.#layout()
+        this.#pin(spot, 0, 0)
+        this.#update()
+        this.#report()
+    }
+
+    /* ---------- painting ---------- */
+
+    #onScroll() {
+        if (this.#gesture?.pinch) return
+        this.#update()
+        clearTimeout(this.#timer)
+        this.#timer = setTimeout(() => { this.#report(); this.#update(true) }, 140)
+    }
+    #wanted() {
+        if (this.#paged) return [this.#index, this.#index + 1, this.#index - 1]
+            .filter(i => i >= 0 && i < this.#n)
+        const first = this.#pageAt(this.start - this.size * .4)
+        const last = this.#pageAt(this.end + this.size * .8)
+        const now = this.#pageAt((this.start + this.end) / 2)
+        return Array.from({ length: last - first + 1 }, (_, k) => first + k)
+            .sort((a, b) => Math.abs(a - now) - Math.abs(b - now))
+    }
+    #drop(el) {
+        // zero size hands the memory back straight away on iOS
+        for (const c of el.querySelectorAll('canvas')) c.width = c.height = 0
+        el.remove()
+    }
+    #update(settled = false) {
+        if (this.#closed || !this.#width) return
+        const wanted = this.#wanted()
+        for (const [i, el] of this.#els) if (!wanted.includes(i)) {
+            this.#drop(el)
+            this.#els.delete(i)
+        }
+        for (const i of wanted) {
+            let el = this.#els.get(i)
+            if (!el) {
+                el = document.createElement('div')
+                el.className = 'pdf-page'
+                this.#els.set(i, el)
+                this.#content.append(el)
+                this.#place(i, el)
+            }
+            el.hidden = this.#paged && i !== this.#index
+        }
+        this.settled = settled
+        this.#paint()
+    }
+    #key(i) {
+        const t = settings.pdfTheme ? currentTheme() : { bg: '#ffffff', fg: '#000000' }
+        const { c, s } = this.#dims[i]
+        return { t, id: [s, c.x, c.y, c.w, c.h, t.bg, t.fg].join() }
+    }
+    async #paint() {
+        if (this.#painting) { this.again = true; return }
+        this.#painting = true
+        try {
+            do {
+                this.again = false
+                for (const i of this.#wanted()) {
+                    if (this.#closed || this.again) break
+                    await this.#paintPage(i).catch(e => {
+                        if (!this.#closed) { console.warn(`Page ${i + 1}`, e); this.#els.get(i)?.setAttribute('data-failed', '') }
+                    })
+                }
+                if (this.#closed || this.again) continue
+                if (this.settled) for (const [i] of this.#els) await this.#paintDetail(i).catch(e => console.warn(e))
+            } while (this.again && !this.#closed)
+        } finally { this.#painting = false }
+    }
+    async #learn(i, page) {
+        const before = this.#dims[i]
+        this.#sizes[i] ??= await this.#sizeOf(page)
+        if (settings.pdfCrop && this.#boxes[i] === undefined)
+            this.#boxes[i] = await findContent(page).catch(() => null)
+        if (!this.#links.has(i)) {
+            this.#links.set(i, [])
+            page.getAnnotations().then(list => this.#links.set(i, list
+                .filter(a => a.subtype === 'Link' && (a.dest || a.url))
+                .map(a => {
+                    const v = page.getViewport({ scale: 1 })
+                    const [x1, y1] = v.convertToViewportPoint(a.rect[0], a.rect[1])
+                    const [x2, y2] = v.convertToViewportPoint(a.rect[2], a.rect[3])
+                    return { dest: a.dest, url: a.url, x: Math.min(x1, x2), y: Math.min(y1, y2),
+                        r: Math.max(x1, x2), b: Math.max(y1, y2) }
+                })), () => {}).catch(e => console.warn(e))
+        }
+        const c = this.#crop(i), o = before.c
+        if (Math.abs(c.w - o.w) + Math.abs(c.h - o.h) + Math.abs(c.x - o.x) + Math.abs(c.y - o.y) < .5) return
+        if (this.#gesture) return // settle it after the fingers lift
+        const spot = this.#spot(0, 0)
+        this.#layout()
+        this.#pin(spot, 0, 0)
+    }
+    async #paintPage(i) {
+        const el = this.#els.get(i)
+        if (!el) return
+        if (el.dataset.key === this.#key(i).id) return
+        const page = await this.#doc.getPage(i + 1)
+        await this.#learn(i, page)
+        const { t, id } = this.#key(i)
+        if (this.#closed || this.#els.get(i) !== el || el.dataset.key === id) return
+        const { c, s, w, h } = this.#dims[i]
+        const ratio = Math.min(devicePixelRatio || 1, 3, Math.sqrt(MAX_PIXELS / (w * h)))
+        const canvas = await this.#render(page, c, s, { x: 0, y: 0, w, h }, ratio, t)
+        if (this.#closed || this.#els.get(i) !== el) { canvas.width = 0; return }
+        for (const old of el.querySelectorAll('canvas')) { old.width = 0; old.remove() }
+        el.append(canvas)
+        el.dataset.key = id
+        el.dataset.ratio = ratio
+        delete el.dataset.region
+    }
+    // a sharp picture of the visible part, for zoomed pages
+    async #paintDetail(i) {
+        const el = this.#els.get(i)
+        const full = Math.min(devicePixelRatio || 1, 3)
+        const { t, id } = this.#key(i)
+        if (!el || el.hidden || el.dataset.key !== id || +el.dataset.ratio >= full * .95) return
+        const { c, s, w, h } = this.#dims[i]
+        const x = Math.max(0, this.scrollLeft - this.#left(i)), y = Math.max(0, this.start - this.#tops[i])
+        const region = { x, y,
+            w: Math.min(w, this.scrollLeft - this.#left(i) + this.#width) - x,
+            h: Math.min(h, this.end - this.#tops[i]) - y }
+        const key = [region.x, region.y, region.w, region.h].map(Math.round).join()
+        if (region.w < 2 || region.h < 2 || el.dataset.region === key) return
+        const canvas = await this.#render(await this.#doc.getPage(i + 1), c, s, region, full, t)
+        if (this.#closed || this.#els.get(i) !== el || el.dataset.key !== id) { canvas.width = 0; return }
+        canvas.className = 'detail'
+        canvas.style.cssText = `left:${region.x}px;top:${region.y}px;width:${region.w}px;height:${region.h}px`
+        const old = el.querySelector('.detail')
+        el.append(canvas)
+        if (old) { old.width = 0; old.remove() }
+        el.dataset.region = key
+    }
+    async #render(page, crop, scale, region, ratio, theme) {
+        const canvas = document.createElement('canvas')
+        canvas.width = Math.max(1, Math.round(region.w * ratio))
+        canvas.height = Math.max(1, Math.round(region.h * ratio))
+        const viewport = page.getViewport({ scale: scale * ratio,
+            offsetX: -(crop.x * scale + region.x) * ratio, offsetY: -(crop.y * scale + region.y) * ratio })
+        await page.render({ canvas, viewport }).promise
+        if (theme.bg !== '#ffffff' || theme.fg !== '#000000') tint(canvas, theme)
+        return canvas
+    }
+
+    /* ---------- moving ---------- */
+
+    #parse(text) {
+        const m = /^pdf:(\d+):([-\d.]+):([-\d.]+):([\d.]+)$/.exec(text ?? '')
+        return m && { page: clamp(+m[1], 0, this.#n - 1), py: +m[2], px: +m[3], zoom: +m[4] }
+    }
+    async #jump({ page, py, px }) {
+        this.#index = page
+        this.#layout()
+        const { c } = this.#dims[page]
+        this.#pin({ page, py: py ?? c.y, px: px ?? c.x + (this.scrollLeft - this.#left(page)) / this.#dims[page].s }, 0, 0)
+        this.#update(true)
+        this.#report()
+    }
+    async #resolve(dest) {
+        if (typeof dest === 'string') dest = await this.#doc.getDestination(dest)
+        if (!Array.isArray(dest)) return null
+        const [ref, kind, ...args] = dest
+        const page = typeof ref === 'number' ? ref : await this.#doc.getPageIndex(ref)
+        const y = kind?.name === 'XYZ' ? args[1] : ['FitH', 'FitBH'].includes(kind?.name) ? args[0]
+            : kind?.name === 'FitR' ? args[3] : null
+        if (y == null) return { page }
+        const p = await this.#doc.getPage(page + 1)
+        const py = p.getViewport({ scale: 1 }).convertToViewportPoint(0, y)[1]
+        return { page, py: Math.max(0, py - 14) }
+    }
+    async goTo(target) {
+        const to = typeof target === 'string' ? this.#parse(target)
+            : target.dest ? await this.#resolve(target.dest).catch(() => null) : target
+        if (to && !this.#closed) await this.#jump(to)
+        return !!to
+    }
+    goToFraction(f) { return this.#jump({ page: clamp(Math.floor(f * this.#n), 0, this.#n - 1) }) }
+    // accepts a printed page number ("xii", "214") or, failing that, a position
+    pageFromLabel(text) {
+        const label = text.trim().toLowerCase()
+        const i = this.#book.labels?.findIndex(l => l.toLowerCase() === label) ?? -1
+        if (i >= 0) return i
+        const n = parseInt(label, 10)
+        return n >= 1 && n <= this.#n ? n - 1 : -1
+    }
+    next() { return this.#turn(1) }
+    prev() { return this.#turn(-1) }
+    async #turn(dir) {
+        // finish the part of the page that is off screen first
+        const room = dir > 0 ? this.viewSize - this.end : this.start
+        if (!this.#paged || room > 6) {
+            if (room < 1) return
+            const top = this.start + dir * Math.min(room, this.size * .88)
+            const smooth = settings.turn === 'slide' && !matchMedia('(prefers-reduced-motion: reduce)').matches
+            this.scrollTo({ top, behavior: smooth ? 'smooth' : 'instant' })
+            if (smooth) await new Promise(r => setTimeout(r, 260))
+            return
+        }
+        const to = this.#index + dir
+        if (to < 0 || to >= this.#n) return
+        const left = this.scrollLeft
+        this.#index = to
+        this.#layout()
+        this.scrollTop = dir > 0 ? 0 : this.scrollHeight
+        this.scrollLeft = left
+        this.#update(true)
+        this.#report()
+        if (settings.turn === 'slide') await this.#content.animate(
+            [{ transform: `translateX(${dir * 45}%)`, opacity: .2 }, { transform: 'none', opacity: 1 }],
+            { duration: 190, easing: 'ease-out' }).finished.catch(() => {})
+    }
+    #report() {
+        if (this.#closed || !this.#width) return
+        const { page, px, py } = this.#spot(0, 0)
+        const now = this.#pageAt((this.start + this.end) / 2)
+        const { c } = this.#dims[page]
+        const within = clamp((py - c.y) / c.h, 0, 1)
+        const label = this.#book.labels?.[now]
+        this.dispatchEvent(new CustomEvent('relocate', { detail: {
+            cfi: `pdf:${page}:${py.toFixed(1)}:${px.toFixed(1)}:${this.zoom.toFixed(3)}`,
+            fraction: this.atEnd ? 1 : Math.min(.998, (page + within) / this.#n),
+            tocItem: this.#outline.findLast(o => o.page <= now)?.item,
+            pageText: label && label !== String(now + 1)
+                ? `Page ${label} (${now + 1} of ${this.#n})` : `Page ${now + 1} of ${this.#n}`,
+        } }))
+    }
+    async #resolveOutline() {
+        const flat = []
+        const walk = list => { for (const item of list) { flat.push(item); if (item.subitems) walk(item.subitems) } }
+        walk(this.#book.toc)
+        const found = []
+        for (const item of flat) {
+            if (this.#closed) return
+            try {
+                let dest = item.href.dest
+                if (typeof dest === 'string') dest = await this.#doc.getDestination(dest)
+                if (!dest) continue
+                const page = typeof dest[0] === 'number' ? dest[0] : await this.#doc.getPageIndex(dest[0])
+                found.push({ item, page })
+            } catch { /* a contents entry that points nowhere */ }
+        }
+        this.#outline = found.sort((a, b) => a.page - b.page)
+        if (this.#width) this.#report()
+    }
+
+    configure() {
+        if (!this.#width) return
+        const spot = this.#spot(0, 0)
+        this.#index = spot.page
+        this.#layout()
+        this.#pin(spot, 0, 0)
+        this.#update(true)
+        this.#report()
+    }
+
+    /* ---------- touch ---------- */
+
+    linkAt(clientX, clientY) {
+        const r = this.getBoundingClientRect()
+        const { page, px, py } = this.#spot(clientX - r.left, clientY - r.top)
+        const slop = 5 / this.#dims[page].s
+        return this.#links.get(page)?.find(l =>
+            px >= l.x - slop && px <= l.r + slop && py >= l.y - slop && py <= l.b + slop)
+    }
+    zoomTo(zoom, clientX, clientY) {
+        const r = this.getBoundingClientRect()
+        const cx = clientX - r.left, cy = clientY - r.top
+        const spot = this.#spot(cx, cy)
+        this.zoom = clamp(zoom, 1, MAX_ZOOM)
+        this.#layout()
+        this.#pin(spot, cx, cy)
+        this.#update(true)
+        this.#report()
+    }
+    toggleZoom(x, y) { this.zoomTo(this.zoom > 1.05 ? 1 : 2, x, y) }
+    #touchStart(e) {
+        if (e.touches.length === 2) {
+            e.preventDefault()
+            this.#content.style.transform = ''
+            const [a, b] = e.touches
+            const r = this.getBoundingClientRect()
+            const x = (a.clientX + b.clientX) / 2 - r.left, y = (a.clientY + b.clientY) / 2 - r.top
+            this.#gesture = { pinch: true, x, y, k: 1, dx: 0, dy: 0, spot: this.#spot(x, y),
+                distance: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
+                left: r.left, top: r.top, sx: this.scrollLeft, sy: this.scrollTop }
+        } else if (e.touches.length === 1 && this.#paged) {
+            const t = e.touches[0]
+            this.#gesture = { x: t.clientX, y: t.clientY, dx: 0, time: e.timeStamp,
+                atLeft: this.scrollLeft <= 1, atRight: this.scrollWidth - this.scrollLeft - this.clientWidth <= 1 }
+        }
+    }
+    #touchMove(e) {
+        const g = this.#gesture
+        if (!g) return
+        if (g.pinch) {
+            e.preventDefault()
+            if (e.touches.length < 2) return
+            const [a, b] = e.touches
+            g.k = clamp(Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) / g.distance,
+                .7 / this.zoom, MAX_ZOOM / this.zoom)
+            g.dx = (a.clientX + b.clientX) / 2 - g.left - g.x
+            g.dy = (a.clientY + b.clientY) / 2 - g.top - g.y
+            this.#content.style.transformOrigin = `${g.sx + g.x}px ${g.sy + g.y}px`
+            this.#content.style.transform = `translate(${g.dx}px,${g.dy}px) scale(${g.k})`
+            return
+        }
+        const t = e.touches[0]
+        const dx = t.clientX - g.x, dy = t.clientY - g.y
+        g.swipe ??= Math.hypot(dx, dy) < 10 ? undefined
+            : Math.abs(dx) > Math.abs(dy) * 1.3 && (dx > 0 ? g.atLeft : g.atRight)
+        if (!g.swipe) return
+        if (e.cancelable) e.preventDefault()
+        g.dx = dx
+        this.#content.style.transform = `translateX(${dx * .5}px)`
+    }
+    #touchEnd(e) {
+        const g = this.#gesture
+        if (!g || (g.pinch && e.touches.length > 1)) return
+        this.#gesture = null
+        this.#content.style.transform = ''
+        if (g.pinch) {
+            this.zoom = clamp(this.zoom * g.k, 1, MAX_ZOOM)
+            if (this.zoom < 1.04) this.zoom = 1
+            this.#layout()
+            this.#pin(g.spot, g.x + g.dx, g.y + g.dy)
+            this.#update(true)
+            this.#report()
+        } else if (g.swipe && e.type === 'touchend') {
+            const fast = Math.abs(g.dx) / (e.timeStamp - g.time) > .35
+            if (Math.abs(g.dx) > 90 || fast && Math.abs(g.dx) > 25)
+                this.dispatchEvent(new CustomEvent('swipe', { detail: g.dx < 0 ? 1 : -1 }))
+        }
+    }
+}
+
+// Maps white paper to the theme's page color and black ink to its text color.
+// Done with blending, because Safari can't filter a canvas.
+const rgb = hex => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16))
+const tint = (canvas, { bg, fg }) => {
+    const ctx = canvas.getContext('2d')
+    const fill = (mode, color) => {
+        ctx.globalCompositeOperation = mode
+        ctx.fillStyle = `rgb(${color.join()})`
+        ctx.fillRect(0, 0, canvas.width, canvas.height)
+    }
+    const [b, f] = [rgb(bg), rgb(fg)]
+    ctx.save()
+    ctx.resetTransform()
+    ctx.globalAlpha = 1
+    const dark = b[0] + b[1] + b[2] < f[0] + f[1] + f[2]
+    if (dark) fill('difference', [255, 255, 255])
+    const [from, to] = dark ? [b, f] : [f, b]
+    fill('multiply', to.map((v, i) => Math.max(0, v - from[i])))
+    fill('lighter', from)
+    ctx.restore()
+}
+
+customElements.define('folio-pdf', PDFView)

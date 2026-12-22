@@ -9,6 +9,9 @@ const stage = $('stage')
 const FOOTERS = ['chapter', 'time', 'percent', 'none']
 
 let view, book, bookId, location_, returnTo, onExit
+const isPDF = () => !!view?.isPDF
+export const kind = () => isPDF() ? 'pdf' : 'text'
+const flow = () => isPDF() ? settings.pdfFlow : settings.flow
 let opening = 0
 let styleId = 0
 
@@ -28,6 +31,7 @@ export const paintPage = () => {
 
 const applyStyle = async () => {
     if (!view?.renderer) return
+    if (isPDF()) return view.configure()
     const id = ++styleId
     const target = view
     const faces = await loadFontCSS(settings.font)
@@ -38,6 +42,7 @@ const applyStyle = async () => {
 const applyLayout = () => {
     const r = view?.renderer
     if (!r) return
+    if (isPDF()) return view.configure()
     r.toggleAttribute('animated', settings.turn === 'slide'
         && !matchMedia('(prefers-reduced-motion: reduce)').matches)
     const attrs = {
@@ -53,7 +58,7 @@ onChange(patch => {
     paintPage()
     if (!view) return
     const keys = Object.keys(patch)
-    if (keys.some(k => ['flow', 'margin', 'vmargin', 'columns', 'turn'].includes(k))) {
+    if (keys.some(k => ['flow', 'margin', 'vmargin', 'columns', 'turn', 'pdfFlow', 'pdfCrop', 'pdfTheme'].includes(k))) {
         applyLayout()
         updateRunning()
     }
@@ -72,9 +77,9 @@ const turn = async dir => {
     const v = view
     try {
         // in scrolled mode keep a little of the previous screen in sight
-        const distance = settings.flow === 'scrolled' ? v.renderer.size * .88 : undefined
+        const distance = flow() === 'scrolled' ? v.renderer.size * .88 : undefined
         const go = () => dir > 0 ? v.next(distance) : v.prev(distance)
-        if (settings.turn === 'fade' && settings.flow === 'paginated') {
+        if (settings.turn === 'fade' && flow() === 'paginated') {
             stage.classList.add('fade')
             await new Promise(r => setTimeout(r, 110))
             await go()
@@ -97,8 +102,18 @@ export const showBars = on => {
 }
 const barsShown = () => reader.classList.contains('bars')
 
-const tap = x => {
+let middleTap = 0
+const tap = (x, y) => {
     if (barsShown()) return showBars(false)
+    if (isPDF()) {
+        const link = view.linkAt(x, y)
+        if (link?.dest) {
+            rememberPlace()
+            view.goTo(link)
+            return
+        }
+        if (/^https?:/i.test(link?.url ?? '')) return window.open(link.url, '_blank', 'noopener')
+    }
     const f = x / innerWidth
     const zones = {
         standard: f < .3 ? -1 : f > .7 ? 1 : 0,
@@ -107,6 +122,12 @@ const tap = x => {
         off: 0,
     }[settings.zones] ?? 0
     if (zones) turn(zones)
+    // in a PDF a double tap in the middle zooms, so wait to see if one follows
+    else if (isPDF()) {
+        clearTimeout(middleTap)
+        if (middleTap) { middleTap = 0; view.toggleZoom(x, y) }
+        else middleTap = setTimeout(() => { middleTap = 0; if (view) showBars(true) }, 260)
+    }
     else showBars(true)
 }
 
@@ -119,7 +140,7 @@ const listenForTaps = (target, offset) => {
         start = e.touches.length > 1 ? null : { x: t.screenX, y: t.screenY, time: e.timeStamp,
             hadSelection: hasSelection(target) }
         const r = view?.renderer
-        edge = settings.flow !== 'scrolled' || !r ? 0
+        edge = isPDF() || settings.flow !== 'scrolled' || !r ? 0
             : r.viewSize - r.end <= 3 ? 1 : r.start <= 1 ? -1 : 0
     }, { passive: true })
     target.addEventListener('touchend', e => {
@@ -131,7 +152,7 @@ const listenForTaps = (target, offset) => {
         start = null
         if (Math.hypot(dx, dy) < 10) {
             if (e.timeStamp - time < 350 && !hadSelection && !hasSelection(target)
-                && !e.target.closest?.('a[href], button, audio, video')) tap(t.clientX + offset())
+                && !e.target.closest?.('a[href], button, audio, video')) tap(t.clientX + offset(), t.clientY)
         // pulling past the end of a chapter in scrolled mode moves on
         } else if (edge > 0 && dy < -70) turn(1)
         else if (edge < 0 && dy > 90) turn(-1)
@@ -139,7 +160,7 @@ const listenForTaps = (target, offset) => {
     target.addEventListener('click', e => {
         if (e.timeStamp - lastTouch < 800) return
         if (hasSelection(target) || e.target.closest?.('a[href]')) return
-        tap(e.clientX + offset())
+        tap(e.clientX + offset(), e.clientY)
     })
 }
 const hasSelection = target => (target.ownerDocument ? null : target.getSelection?.())?.type === 'Range'
@@ -189,21 +210,21 @@ addEventListener('pagehide', () => { if (saveTimer) save() })
 
 const updateRunning = () => {
     if (!location_) return
-    const { fraction, tocItem, time } = location_
+    const { fraction, tocItem, time, pageText } = location_
     const r = view.renderer
     const chapter = tocItem?.label?.trim() ?? ''
     $('run-head').textContent = chapter
-    const paged = settings.flow === 'paginated' && r.pages > 2
+    const paged = !isPDF() && settings.flow === 'paginated' && r.pages > 2
     $('run-foot').textContent = {
-        chapter: paged ? `${Math.min(r.pages - 2, Math.max(1, r.page))} of ${r.pages - 2} in this section` : percent(fraction),
+        chapter: pageText ?? (paged ? `${Math.min(r.pages - 2, Math.max(1, r.page))} of ${r.pages - 2} in this section` : percent(fraction)),
         time: time ? `About ${minutes(time.total)} left in book` : percent(fraction),
         percent: percent(fraction),
         none: '',
     }[settings.footer]
     $('where-chapter').textContent = chapter
-    $('where-percent').textContent = percent(fraction)
+    $('where-percent').textContent = pageText ?? percent(fraction)
     if (document.activeElement !== $('seek') || !seeking) setSeek(fraction)
-    $('next-chapter').hidden = !(settings.flow === 'scrolled' && r.viewSize - r.end <= 3 && !r.atEnd)
+    $('next-chapter').hidden = !(!isPDF() && settings.flow === 'scrolled' && r.viewSize - r.end <= 3 && !r.atEnd)
 }
 const onRelocate = ({ detail }) => {
     location_ = detail
@@ -222,7 +243,8 @@ $('seek').oninput = e => {
     seeking = true
     const f = +e.target.value
     e.target.style.setProperty('--fill', `${f * 100}%`)
-    $('where-percent').textContent = percent(f)
+    $('where-percent').textContent = isPDF()
+        ? `Page ${Math.min(view.pageCount, Math.floor(f * view.pageCount) + 1)}` : percent(f)
 }
 $('seek').onchange = async e => {
     seeking = false
@@ -233,7 +255,8 @@ $('seek').onchange = async e => {
 const rememberPlace = () => {
     if (!location_) return
     returnTo = { cfi: location_.cfi, fraction: location_.fraction }
-    $('return').textContent = `Back to ${percent(returnTo.fraction)}`
+    $('return').textContent = location_.pageText
+        ? `Back to ${location_.pageText.replace(/ (of|\().*/, '').toLowerCase()}` : `Back to ${percent(returnTo.fraction)}`
     $('return').hidden = false
 }
 $('return').onclick = async () => {
@@ -264,10 +287,23 @@ const openTOC = () => {
         }
     }
     walk(book?.toc ?? [], 0)
+    $('go-page').hidden = !isPDF()
+    $('go-page-input').value = ''
     $('toc-list').replaceChildren(...items.length ? items
         : [el('p', { class: 'none' }, 'This book has no table of contents. Use the slider to move around.')])
     $('toc').showModal()
     $('toc-list').querySelector('[aria-current]')?.scrollIntoView({ block: 'center' })
+}
+
+$('go-page').onsubmit = async e => {
+    e.preventDefault()
+    const page = view.pageFromLabel($('go-page-input').value)
+    if (page < 0) return toast(`Enter a page from 1 to ${view.pageCount}`)
+    $('go-page-input').blur()
+    $('toc').close()
+    rememberPlace()
+    showBars(false)
+    await view.goTo({ page })
 }
 
 /* ---------- screen lock ---------- */
@@ -296,7 +332,7 @@ export const open = async id => {
         if (!meta || !data) throw new Error('This book is no longer on this device.')
         const parsed = await parse(meta.format, data, meta.name)
         if (mine !== opening) return
-        const v = document.createElement('foliate-view')
+        const v = document.createElement(meta.format === 'pdf' ? 'folio-pdf' : 'foliate-view')
         stage.append(v)
         view = v
         book = parsed
@@ -307,11 +343,14 @@ export const open = async id => {
                 return ''
             })
         })
-        await v.open(parsed)
+        reader.classList.toggle('pdf', isPDF())
+        v.addEventListener('trim', e => store.updateBook(id, { trim: e.detail }).catch(console.warn))
+        await v.open(parsed, meta)
         if (mine !== opening) return
         v.addEventListener('load', onSection)
         v.addEventListener('relocate', onRelocate)
         v.addEventListener('link', rememberPlace)
+        v.addEventListener('swipe', e => turn(e.detail))
         listenForTaps(v, () => 0)
         applyLayout()
         await applyStyle()
@@ -364,6 +403,6 @@ export const init = exit => {
     $('run-foot').onclick = () => set({
         footer: FOOTERS[(FOOTERS.indexOf(settings.footer) + 1) % FOOTERS.length] })
     // margins around the page also count as page
-    reader.addEventListener('click', e => { if (e.target === reader) tap(e.clientX) })
+    reader.addEventListener('click', e => { if (e.target === reader) tap(e.clientX, e.clientY) })
     paintPage()
 }
