@@ -79,10 +79,10 @@ button:active { opacity: .6; }
 folio-pdf { display: block; position: relative; width: 100%; height: 100%; overflow: auto; -webkit-overflow-scrolling: touch;
   touch-action: pan-x pan-y; overscroll-behavior: contain; scrollbar-width: none; }
 folio-pdf::-webkit-scrollbar { display: none; }
-/* Ready-made pictures the graphics chip can stretch and move without repainting */
-.pdf-content, .pdf-page canvas { will-change: transform; }
 .pdf-content { position: relative; overflow: hidden; }
-.pdf-page { position: absolute; }
+/* Touches must land on something that lasts: if a canvas were the target and got
+   replaced mid-touch, the browser would never report the finger lifting */
+.pdf-page { position: absolute; pointer-events: none; }
 .pdf-page canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
 .pdf-page[data-failed]::after { content: "This page can’t be shown"; position: absolute; inset: 40% 0 auto; text-align: center; opacity: .6; }
 #go-page { display: flex; align-items: center; gap: 12px; padding: 0 10px 8px 20px; border-bottom: 1px solid var(--line); }

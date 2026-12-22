@@ -323,8 +323,13 @@ class PDFView extends HTMLElement {
     // Resolves once nothing is moving. Painting shares the main thread with
     // touch handling, so doing both at once is what makes a pinch stutter.
     async #still() {
-        while (!this.#closed && (this.#gesture?.pinch || this.#gesture?.swipe || this.#slides && this.#quiet
-            || performance.now() < this.#calm))
+        const moving = () => {
+            const g = this.#gesture
+            // a gesture that has gone quiet never blocks painting, even if its end was missed
+            return (g?.pinch || g?.swipe) && performance.now() - g.last < 300
+                || this.#slides && this.#quiet || performance.now() < this.#calm
+        }
+        while (!this.#closed && moving())
             await new Promise(r => setTimeout(r, 40))
     }
     async #paint() {
@@ -336,11 +341,18 @@ class PDFView extends HTMLElement {
                 for (const i of this.#wanted()) {
                     if (this.#closed || this.again) break
                     await this.#paintPage(i).catch(e => {
-                        if (!this.#closed) { console.warn(`Page ${i + 1}`, e); this.#els.get(i)?.setAttribute('data-failed', '') }
+                        if (e.name === 'RenderingCancelledException') this.again = true
+                        else if (!this.#closed) { console.warn(`Page ${i + 1}`, e); this.#els.get(i)?.setAttribute('data-failed', '') }
                     })
                 }
                 if (this.#closed || this.again) continue
-                if (this.settled) for (const [i] of this.#els) await this.#paintDetail(i).catch(e => console.warn(e))
+                if (this.settled) for (const [i] of this.#els) {
+                    if (this.again) break
+                    await this.#paintDetail(i).catch(e => {
+                        if (e.name === 'RenderingCancelledException') this.again = true
+                        else console.warn(e)
+                    })
+                }
             } while (this.again && !this.#closed)
         } finally { this.#painting = false }
     }
@@ -376,11 +388,13 @@ class PDFView extends HTMLElement {
         if (el.dataset.key === this.#key(i).id) return
         const page = await this.#doc.getPage(i + 1)
         await this.#learn(i, page)
+        await this.#still()
         const { t, id } = this.#key(i)
         if (this.#closed || this.#els.get(i) !== el || el.dataset.key === id) return
+        const wanted = () => this.#els.get(i) === el && this.#key(i).id === id
         const { c, s, w, h } = this.#dims[i]
         const ratio = Math.min(devicePixelRatio || 1, 3, Math.sqrt(MAX_PIXELS / (w * h)))
-        const canvas = await this.#render(page, c, s, { x: 0, y: 0, w, h }, ratio, t)
+        const canvas = await this.#render(page, c, s, { x: 0, y: 0, w, h }, ratio, t, wanted)
         if (this.#closed || this.#els.get(i) !== el) { canvas.width = 0; return }
         for (const old of el.querySelectorAll('canvas')) { old.width = 0; old.remove() }
         el.append(canvas)
@@ -392,7 +406,9 @@ class PDFView extends HTMLElement {
     async #paintDetail(i) {
         const el = this.#els.get(i)
         const full = Math.min(devicePixelRatio || 1, 3)
+        await this.#still()
         const { t, id } = this.#key(i)
+        const wanted = () => this.#els.get(i) === el && el.dataset.key === id && this.#key(i).id === id
         if (!el || el.hidden || el.dataset.key !== id || +el.dataset.ratio >= full * .95) return
         const { c, s, w, h } = this.#dims[i]
         const x = Math.max(0, this.scrollLeft - this.#left(i)), y = Math.max(0, this.start - this.#tops[i])
@@ -401,17 +417,18 @@ class PDFView extends HTMLElement {
             h: Math.min(h, this.end - this.#tops[i]) - y }
         const key = [region.x, region.y, region.w, region.h].map(Math.round).join()
         if (region.w < 2 || region.h < 2 || el.dataset.region === key) return
-        const canvas = await this.#render(await this.#doc.getPage(i + 1), c, s, region, full, t)
-        if (this.#closed || this.#els.get(i) !== el || el.dataset.key !== id) { canvas.width = 0; return }
+        const canvas = await this.#render(await this.#doc.getPage(i + 1), c, s, region, full, t, wanted)
+        if (this.#closed || !wanted()) { canvas.width = 0; return }
         canvas.className = 'detail'
-        canvas.style.cssText = `left:${region.x}px;top:${region.y}px;width:${region.w}px;height:${region.h}px`
+        // in shares of the page, so it stretches together with the picture beneath
+        const part = (v, all) => `${v / all * 100}%`
+        canvas.style.cssText = `left:${part(region.x, w)};top:${part(region.y, h)};width:${part(region.w, w)};height:${part(region.h, h)}`
         const old = el.querySelector('.detail')
         el.append(canvas)
         if (old) { old.width = 0; old.remove() }
         el.dataset.region = key
     }
-    async #render(page, crop, scale, region, ratio, theme) {
-        await this.#still()
+    async #render(page, crop, scale, region, ratio, theme, wanted) {
         const canvas = document.createElement('canvas')
         canvas.width = Math.max(1, Math.round(region.w * ratio))
         canvas.height = Math.max(1, Math.round(region.h * ratio))
@@ -419,8 +436,10 @@ class PDFView extends HTMLElement {
             offsetX: -(crop.x * scale + region.x) * ratio, offsetY: -(crop.y * scale + region.y) * ratio })
         const task = page.render({ canvas, viewport })
         // pdf.js works in short bursts; hold the next one while the page moves
-        task.onContinue = go => { this.#still().then(go) }
-        await task.promise
+        // and drop it if the zoom it was for is already gone
+        task.onContinue = go => { this.#still().then(() => wanted() ? go() : task.cancel()) }
+        try { await task.promise }
+        catch (e) { canvas.width = 0; throw e }
         if (theme.bg !== '#ffffff' || theme.fg !== '#000000') tint(canvas, theme)
         return canvas
     }
@@ -601,7 +620,8 @@ class PDFView extends HTMLElement {
     async #settle(zoom, spot, cx, cy) {
         const rect = () => this.#els.get(spot.page)?.getBoundingClientRect()
         const before = rect()
-        this.#content.style.transform = ''
+        this.style.overflow = ''
+        for (const el of this.#els.values()) el.style.transform = ''
         this.zoom = clamp(zoom, 1, MAX_ZOOM)
         this.#layout()
         this.#pin(spot, cx, cy)
@@ -613,17 +633,17 @@ class PDFView extends HTMLElement {
             const x = before.left - box.left - (after.left - box.left) * k
             const y = before.top - box.top - (after.top - box.top) * k
             if (Math.abs(k - 1) > .002 || Math.abs(before.left - after.left) + Math.abs(before.top - after.top) > 1) {
-                this.#content.style.transformOrigin = '0 0'
-                const glide = this.#content.animate(
-                    [{ transform: `translate(${x}px,${y}px) scale(${k})` }, { transform: 'none' }],
-                    { duration: 300, easing: 'cubic-bezier(.22,.8,.3,1)' })
                 this.#quiet = true
-                const slides = this.#slides = [glide]
-                await glide.finished.catch(() => {})
+                const slides = this.#slides = [...this.#els].filter(([, el]) => !el.hidden).map(([i, el]) => {
+                    el.style.transformOrigin = '0 0'
+                    return el.animate([{ transform: this.#moved(i, k, x, y) }, { transform: this.#moved(i, 1, 0, 0) }],
+                        { duration: 300, easing: 'cubic-bezier(.22,.8,.3,1)' })
+                })
+                await Promise.all(slides.map(a => a.finished)).catch(() => {})
                 if (this.#slides === slides) this.#slides = null
             }
         }
-        if (this.#closed || this.#gesture) return
+        if (this.#closed || this.#gesture?.pinch) return
         this.#update(true)
         this.#report()
     }
@@ -634,23 +654,28 @@ class PDFView extends HTMLElement {
         if (e.touches.length === 2) {
             e.preventDefault()
             if (this.#gesture?.swipe) this.#slide(this.#gesture.dx < 0 ? 1 : -1, 0, true)
+            // stops the page from also scrolling on its own under the fingers
+            this.style.overflow = 'hidden'
             const [a, b] = e.touches
             const r = this.getBoundingClientRect()
             const x = (a.clientX + b.clientX) / 2 - r.left, y = (a.clientY + b.clientY) / 2 - r.top
-            this.#gesture = { pinch: true, x, y, k: 1, dx: 0, dy: 0, spot: this.#spot(x, y),
+            this.#gesture = { pinch: true, last: performance.now(), x, y, k: 1, dx: 0, dy: 0, spot: this.#spot(x, y),
                 distance: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
                 left: r.left, top: r.top, sx: this.scrollLeft, sy: this.scrollTop }
-        } else if (e.touches.length === 1 && this.#paged) {
+        } else if (e.touches.length === 1) {
+            // a leftover pinch means its end never reached us
+            if (this.#gesture?.pinch) this.#release(this.#gesture)
             const t = e.touches[0]
-            this.#gesture = { x: t.clientX, y: t.clientY, dx: 0, time: e.timeStamp,
+            this.#gesture = !this.#paged ? null : { x: t.clientX, y: t.clientY, dx: 0, time: e.timeStamp,
                 atLeft: this.scrollLeft <= 1, atRight: this.scrollWidth - this.scrollLeft - this.clientWidth <= 1 }
         }
     }
     #touchMove(e) {
         const g = this.#gesture
         if (!g) return
+        g.last = performance.now()
         if (g.pinch) {
-            e.preventDefault()
+            if (e.cancelable) e.preventDefault()
             if (e.touches.length < 2) return
             const [a, b] = e.touches
             // past either limit the page keeps following, but with growing resistance
@@ -673,19 +698,33 @@ class PDFView extends HTMLElement {
         if (this.#slidesOn()) this.#drag(dx)
     }
     #follow(g) {
-        this.#content.style.transformOrigin = `${g.sx + g.x}px ${g.sy + g.y}px`
-        this.#content.style.transform = `translate(${g.dx}px,${g.dy}px) scale(${g.k})`
+        // the point between the fingers stays between the fingers, even if the
+        // page was still scrolling when they landed
+        const x = this.scrollLeft + g.x + g.dx - g.k * (g.sx + g.x)
+        const y = this.scrollTop + g.y + g.dy - g.k * (g.sy + g.y)
+        for (const [i, el] of this.#els) {
+            el.style.transformOrigin = '0 0'
+            el.style.transform = this.#moved(i, g.k, x, y)
+        }
+    }
+    // the transform that scales the whole book by k and shifts it, for one page
+    #moved(i, k, x, y) {
+        return `translate(${x + (k - 1) * this.#left(i)}px,${y + (k - 1) * this.#tops[i]}px) scale(${k})`
+    }
+    #release(g) {
+        this.#gesture = null
+        this.#calm = performance.now() + 180
+        cancelAnimationFrame(g.frame)
+        this.#follow(g)
+        const zoom = this.zoom * g.k
+        this.#settle(zoom < 1.04 ? 1 : zoom, g.spot, g.x + g.dx, g.y + g.dy)
     }
     #touchEnd(e) {
         const g = this.#gesture
         if (!g || (g.pinch && e.touches.length > 1)) return
         this.#gesture = null
         if (g.pinch) {
-            this.#calm = performance.now() + 180
-            cancelAnimationFrame(g.frame)
-            this.#follow(g)
-            const zoom = this.zoom * g.k
-            this.#settle(zoom < 1.04 ? 1 : zoom, g.spot, g.x + g.dx, g.y + g.dy)
+            this.#release(g)
         } else if (g.swipe && e.type === 'touchend') {
             const dir = g.dx < 0 ? 1 : -1
             const fast = Math.abs(g.dx) / (e.timeStamp - g.time) > .3
