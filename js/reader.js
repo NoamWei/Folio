@@ -140,24 +140,30 @@ const tap = (x, y, mark) => {
 
 // Taps are read from touch events, because iOS does not reliably send clicks
 // for plain text. Mouse clicks still work for use on a computer.
+// A short touch on a page that is still gliding counts as a tap too: it catches
+// the page, so the finger may drift a little or iOS may take the touch over.
+// Holding the finger down stops the page without turning it.
+let lastScroll = -1e9
 const listenForTaps = (target, offset) => {
     let start, lastTouch = 0, edge = 0
     target.addEventListener('touchstart', e => {
         const t = e.changedTouches[0]
         start = e.touches.length > 1 ? null : { x: t.screenX, y: t.screenY, time: e.timeStamp,
-            hadSelection: hasSelection(target) }
+            hadSelection: hasSelection(target), gliding: performance.now() - lastScroll < 250 }
         const r = view?.renderer
         edge = isPDF() || settings.flow !== 'scrolled' || !r ? 0
             : r.viewSize - r.end <= 3 ? 1 : r.start <= 1 ? -1 : 0
     }, { passive: true })
-    target.addEventListener('touchend', e => {
+    const lift = e => {
         lastTouch = e.timeStamp
         if (!start) return
+        if (e.type === 'touchcancel' && !start.gliding) { start = null; return }
         const t = e.changedTouches[0]
         const dx = t.screenX - start.x, dy = t.screenY - start.y
-        const { time, hadSelection } = start
+        const { time, hadSelection, gliding } = start
+        const cancelled = e.type === 'touchcancel'
         start = null
-        if (Math.hypot(dx, dy) < 10) {
+        if (Math.hypot(dx, dy) < 10 || gliding && !cancelled && Math.abs(dy) < 18 && Math.abs(dx) < Math.abs(dy)) {
             // a tap away from selected text only lets go of it
             if (hadSelection) return dropSelection(target)
             // `preventDefault` keeps the same touch from also clicking whatever opens under it
@@ -166,10 +172,14 @@ const listenForTaps = (target, offset) => {
                 if (e.cancelable) e.preventDefault()
                 tap(t.clientX + offset(), t.clientY, markIn(target, t.clientX, t.clientY))
             }
+        } else if (cancelled) {
+            return
         // pulling past the end of a chapter in scrolled mode moves on
         } else if (edge > 0 && dy < -70) turn(1)
         else if (edge < 0 && dy > 90) turn(-1)
-    }, { passive: false })
+    }
+    target.addEventListener('touchend', lift, { passive: false })
+    target.addEventListener('touchcancel', lift)
     target.addEventListener('click', e => {
         if (e.timeStamp - lastTouch < 800) return
         if (hasSelection(target) || e.target.closest?.('a[href]')) return
@@ -703,6 +713,8 @@ export const open = async id => {
         // the chapter's own drawing layer is attached right after this event
         v.addEventListener('create-overlay', () => queueMicrotask(drawMarks))
         listenForTaps(v, () => 0)
+        const scroller = isPDF() ? v : v.renderer
+        scroller?.addEventListener('scroll', () => { lastScroll = performance.now() }, { passive: true })
         marks = meta.marks ?? []
         applyLayout()
         await applyStyle()

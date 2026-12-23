@@ -104,6 +104,7 @@ class PDFView extends HTMLElement {
     #marks = []; #found = []; #current = null
     #run = 0; #painting = false
     #slides = null // running page-turn animations
+    #scrolled = -1e9 // when the page last moved
     #calm = 0 // when painting may resume after a pinch, as another often follows
     #quiet = false // whether painting should wait for them
     #dragged = null // how far a swipe had pulled the page when it was let go
@@ -423,6 +424,7 @@ class PDFView extends HTMLElement {
     /* ---------- painting ---------- */
 
     #onScroll() {
+        this.#scrolled = performance.now()
         if (this.#gesture?.pinch) return
         this.#update()
         clearTimeout(this.#timer)
@@ -634,8 +636,15 @@ class PDFView extends HTMLElement {
         const n = parseInt(label, 10)
         return n >= 1 && n <= this.#n ? n - 1 : -1
     }
-    next() { return this.#turn(1) }
-    prev() { return this.#turn(-1) }
+    next() { return this.#go(1) }
+    prev() { return this.#go(-1) }
+    async #go(dir) {
+        // what is left of a glide must not carry on into the new page
+        const gliding = performance.now() - this.#scrolled < 400
+        if (gliding) this.style.overflow = 'hidden'
+        try { await this.#turn(dir) }
+        finally { if (gliding && !this.#gesture?.pinch) this.style.overflow = '' }
+    }
     async #turn(dir) {
         const from = this.#dragged
         this.#dragged = null
