@@ -104,7 +104,8 @@ class PDFView extends HTMLElement {
     #marks = []; #found = []; #current = null
     #run = 0; #painting = false
     #slides = null // running page-turn animations
-    #scrolled = -1e9 // when the page last moved
+    #roll = null // the page moving on its own: gliding, springing back or stepping
+    #over = null // how far it is pulled past its edges
     #calm = 0 // when painting may resume after a pinch, as another often follows
     #quiet = false // whether painting should wait for them
     #dragged = null // how far a swipe had pulled the page when it was let go
@@ -150,6 +151,7 @@ class PDFView extends HTMLElement {
     }
     close() {
         this.#closed = true
+        this.#halt()
         this.#run++
         clearTimeout(this.#timer)
         this.#resize?.disconnect()
@@ -210,6 +212,7 @@ class PDFView extends HTMLElement {
         return { x, y, w: Math.min(w, u.r + pad) - x, h: Math.min(h, u.b + pad) - y }
     }
     #layout() {
+        this.#halt()
         const W = this.#width = this.clientWidth, H = this.#height = this.clientHeight
         const paged = this.#paged = settings.pdfFlow === 'paginated'
         let top = 0
@@ -368,6 +371,7 @@ class PDFView extends HTMLElement {
     }
     // bring a spot comfortably into view, moving only if it isn't there already
     async showSpot({ page, x, y }) {
+        this.#halt()
         if (page !== this.#index || !this.#paged) await this.#jump({ page })
         const { s, c } = this.#dims[page]
         const top = this.#tops[page] + (y - c.y) * s, left = this.#left(page) + (x - c.x) * s
@@ -424,7 +428,6 @@ class PDFView extends HTMLElement {
     /* ---------- painting ---------- */
 
     #onScroll() {
-        this.#scrolled = performance.now()
         if (this.#gesture?.pinch) return
         this.#update()
         clearTimeout(this.#timer)
@@ -477,10 +480,16 @@ class PDFView extends HTMLElement {
             const g = this.#gesture
             // a gesture that has gone quiet never blocks painting, even if its end was missed
             return (g?.pinch || g?.swipe) && performance.now() - g.last < 300
+                // a page scrolling into view can't wait, but touching up can
+                || (this.#roll || g?.pan && performance.now() - g.last < 100) && this.#shownArePainted()
                 || this.#slides && this.#quiet || performance.now() < this.#calm
         }
         while (!this.#closed && moving())
             await new Promise(r => setTimeout(r, 40))
+    }
+    #shownArePainted() {
+        return [...this.#els].every(([i, el]) => el.hidden || el.dataset.key
+            || this.#tops[i] > this.end || this.#tops[i] + this.#dims[i].h < this.start)
     }
     async #paint() {
         if (this.#painting) { this.again = true; return }
@@ -528,7 +537,7 @@ class PDFView extends HTMLElement {
         }
         const c = this.#crop(i), o = before.c
         if (Math.abs(c.w - o.w) + Math.abs(c.h - o.h) + Math.abs(c.x - o.x) + Math.abs(c.y - o.y) < .5) return
-        if (this.#gesture || this.#slides) return // settle it once the page is still
+        if (this.#gesture || this.#slides || this.#roll) return // settle it once the page is still
         const spot = this.#hold()
         this.#layout()
         this.#pin(spot, 0, 0)
@@ -636,18 +645,12 @@ class PDFView extends HTMLElement {
         const n = parseInt(label, 10)
         return n >= 1 && n <= this.#n ? n - 1 : -1
     }
-    next() { return this.#go(1) }
-    prev() { return this.#go(-1) }
-    async #go(dir) {
-        // what is left of a glide must not carry on into the new page
-        const gliding = performance.now() - this.#scrolled < 400
-        if (gliding) this.style.overflow = 'hidden'
-        try { await this.#turn(dir) }
-        finally { if (gliding && !this.#gesture?.pinch) this.style.overflow = '' }
-    }
+    next() { return this.#turn(1) }
+    prev() { return this.#turn(-1) }
     async #turn(dir) {
         const from = this.#dragged
         this.#dragged = null
+        this.#halt()
         // in Pages a tap always changes the page, wherever on it you are;
         // in Scroll it moves by a screen
         if (!this.#paged) {
@@ -655,8 +658,9 @@ class PDFView extends HTMLElement {
             if (room < 1) return
             const top = this.start + dir * Math.min(room, this.size * .88)
             const smooth = settings.turn === 'slide' && !matchMedia('(prefers-reduced-motion: reduce)').matches
-            this.scrollTo({ top, behavior: smooth ? 'smooth' : 'instant' })
-            if (smooth) await new Promise(r => setTimeout(r, 260))
+            if (!smooth) { this.scrollTop = top; return }
+            this.#start({ x: this.scrollLeft, y: this.start, from: this.start, to: top, began: performance.now() })
+            await new Promise(r => setTimeout(r, 260))
             return
         }
         const to = this.#index + dir
@@ -809,7 +813,91 @@ class PDFView extends HTMLElement {
         this.#report()
     }
     toggleZoom(x, y) { this.zoomTo(this.zoom > 1.05 ? 1 : 2, x, y) }
+    /* Scrolling by finger. iOS swallows a touch that lands on a page while the
+       system is scrolling it: the page stops and no event is ever sent, so a tap
+       could not turn it. Moving the page here means every touch is heard. */
+    #limits() {
+        return { x: Math.max(0, this.scrollWidth - this.clientWidth), y: Math.max(0, this.scrollHeight - this.clientHeight) }
+    }
+    // go to a position, which may lie past an edge
+    #show(x, y, max) {
+        const left = clamp(x, 0, max.x), top = clamp(y, 0, max.y)
+        this.scrollLeft = left
+        this.scrollTop = top
+        const over = max.x && x !== left || max.y && y !== top
+        if (!over && !this.#over) return
+        this.#over = over ? { x: max.x ? x - left : 0, y: max.y ? y - top : 0 } : null
+        for (const [i, el] of this.#els)
+            el.style.transform = over ? this.#moved(i, 1, -this.#over.x, -this.#over.y) : ''
+    }
+    #where() {
+        return { x: this.scrollLeft + (this.#over?.x ?? 0), y: this.scrollTop + (this.#over?.y ?? 0) }
+    }
+    // stop where it is; anything pulled past an edge goes back unless kept
+    #halt(keep = false) {
+        if (this.#roll) cancelAnimationFrame(this.#roll.frame)
+        this.#roll = null
+        if (!keep && this.#over) {
+            this.#over = null
+            for (const el of this.#els.values()) el.style.transform = ''
+        }
+    }
+    #start(roll) {
+        this.#halt(true)
+        this.#roll = roll
+        roll.max = this.#limits()
+        roll.last = performance.now()
+        const step = () => {
+            if (this.#roll !== roll) return
+            const now = performance.now(), dt = clamp(now - roll.last, 1, 50)
+            roll.last = now
+            let moving
+            if (roll.to != null) {
+                const k = Math.min(1, (now - roll.began) / 250)
+                roll.y = roll.from + (roll.to - roll.from) * (1 - (1 - k) ** 3)
+                moving = k < 1
+            } else {
+                const x = coast(roll.x, roll.vx, roll.max.x, dt), y = coast(roll.y, roll.vy, roll.max.y, dt)
+                ;[roll.x, roll.vx] = x
+                ;[roll.y, roll.vy] = y
+                moving = x[2] || y[2]
+            }
+            this.#show(roll.x, roll.y, roll.max)
+            if (moving) roll.frame = requestAnimationFrame(step)
+            else this.#roll = null
+        }
+        roll.frame = requestAnimationFrame(step)
+    }
+    #pan(g) {
+        const pull = (p, max, size) => {
+            const edge = clamp(p, 0, max), d = Math.abs(p - edge)
+            return edge + Math.sign(p - edge) * size * (1 - 1 / (d * .55 / size + 1))
+        }
+        this.#show(pull(g.px - g.mx, g.max.x, this.#width), pull(g.py - g.my, g.max.y, this.#height), g.max)
+    }
+    #letGo(g, e) {
+        let vx = 0, vy = 0
+        if (g.pan) {
+            cancelAnimationFrame(g.frame)
+            this.#pan(g)
+            const last = g.track.at(-1), first = g.track.find(p => last.t - p.t < 90)
+            // a finger that rested before lifting leaves the page where it is
+            if (e.type === 'touchend' && last.t > first.t && e.timeStamp - last.t < 60) {
+                const speed = (a, b) => clamp((a - b) / (last.t - first.t), -9, 9)
+                vx = g.lock === 'y' ? 0 : speed(first.x, last.x)
+                vy = g.lock === 'x' ? 0 : speed(first.y, last.y)
+                // flicking again while it still glides adds up
+                if (g.caught && e.timeStamp - g.time < 250 && vy * g.caught.vy > 0) vy = clamp(vy + g.caught.vy * .6, -14, 14)
+            }
+        }
+        if (Math.hypot(vx, vy) < .06) vx = vy = 0
+        if (vx || vy || this.#over) this.#start({ ...this.#where(), vx, vy })
+    }
     #touchStart(e) {
+        const caught = this.#roll
+        this.#halt(e.touches.length === 1)
+        // the finger that stops a page shouldn't go on to select text
+        if (caught && e.touches.length === 1 && e.cancelable) e.preventDefault()
         // a new touch lets a page that is still sliding land at once
         for (const a of this.#slides ?? []) a.finish()
         if (e.touches.length === 2) {
@@ -828,8 +916,8 @@ class PDFView extends HTMLElement {
             // a leftover pinch means its end never reached us
             if (this.#gesture?.pinch) this.#release(this.#gesture)
             const t = e.touches[0]
-            this.#gesture = !this.#paged || selecting() ? null : { x: t.clientX, y: t.clientY, dx: 0, time: e.timeStamp,
-                atLeft: this.scrollLeft <= 1, atRight: this.scrollWidth - this.scrollLeft - this.clientWidth <= 1 }
+            this.#gesture = selecting() ? null : { caught, x: t.clientX, y: t.clientY, dx: 0, time: e.timeStamp,
+                paged: this.#paged, atLeft: this.scrollLeft <= 1, atRight: this.scrollWidth - this.scrollLeft - this.clientWidth <= 1 }
         }
     }
     #touchMove(e) {
@@ -851,13 +939,28 @@ class PDFView extends HTMLElement {
             return
         }
         // a long press has started a selection; the finger is now extending it
-        if (!g.swipe && selecting()) { this.#gesture = null; return }
+        if (!g.swipe && !g.pan && selecting()) { this.#gesture = null; return }
         const t = e.touches[0]
         const dx = t.clientX - g.x, dy = t.clientY - g.y
         g.swipe ??= Math.hypot(dx, dy) < 10 ? undefined
-            : Math.abs(dx) > Math.abs(dy) * 1.3 && (dx > 0 ? g.atLeft : g.atRight)
-        if (!g.swipe) return
+            : g.paged && Math.abs(dx) > Math.abs(dy) * 1.3 && (dx > 0 ? g.atLeft : g.atRight)
+        if (g.swipe === undefined) return
         if (e.cancelable) e.preventDefault()
+        if (!g.swipe) {
+            if (!g.pan) {
+                const at = this.#where()
+                Object.assign(g, { pan: true, x: t.clientX, y: t.clientY, px: at.x, py: at.y, mx: 0, my: 0,
+                    max: this.#limits(), track: [],
+                    // a mostly straight drag stays straight
+                    lock: Math.abs(dx) < Math.abs(dy) * .5 ? 'y' : Math.abs(dy) < Math.abs(dx) * .3 ? 'x' : null })
+            }
+            g.mx = g.lock === 'y' ? 0 : t.clientX - g.x
+            g.my = g.lock === 'x' ? 0 : t.clientY - g.y
+            g.track.push({ t: e.timeStamp, x: t.clientX, y: t.clientY })
+            if (g.track.length > 20) g.track.shift()
+            g.frame ??= requestAnimationFrame(() => { g.frame = null; if (this.#gesture === g) this.#pan(g) })
+            return
+        }
         g.dx = dx
         if (this.#slidesOn()) this.#drag(dx)
     }
@@ -889,6 +992,8 @@ class PDFView extends HTMLElement {
         this.#gesture = null
         if (g.pinch) {
             this.#release(g)
+        } else if (!g.swipe) {
+            this.#letGo(g, e)
         } else if (g.swipe && e.type === 'touchend') {
             const dir = g.dx < 0 ? 1 : -1
             const fast = Math.abs(g.dx) / (e.timeStamp - g.time) > .3
@@ -899,6 +1004,24 @@ class PDFView extends HTMLElement {
             } else if (this.#slidesOn()) this.#slide(dir, g.dx, true)
         } else if (g.swipe && this.#slidesOn()) this.#slide(g.dx < 0 ? 1 : -1, g.dx, true)
     }
+}
+
+// One step of a page moving on its own along one axis: slowing down like the
+// system's scrolling does, or springing back when it is past an edge.
+const coast = (p, v, max, dt) => {
+    const edge = clamp(p, 0, max)
+    if (!max) return [p, 0, false]
+    if (p !== edge) {
+        const w = .012, d = p - edge, b = v + w * d, f = Math.exp(-w * dt)
+        const to = (d + b * dt) * f, speed = (v - w * b * dt) * f
+        if (Math.abs(to) < .5 && Math.abs(speed) < .05 || to * d < 0) return [edge, 0, false]
+        return [edge + to, speed, true]
+    }
+    if (!v) return [p, 0, false]
+    // the very end is shortened, or it would creep along pixel by pixel
+    const rate = Math.abs(v) < .08 ? .009 : .002
+    const slow = v * Math.exp(-rate * dt)
+    return Math.abs(slow) < .015 ? [p, 0, false] : [p + (v - slow) / rate, slow, true]
 }
 
 const selecting = () => document.getSelection()?.type === 'Range'
