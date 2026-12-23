@@ -637,12 +637,12 @@ class PDFView extends HTMLElement {
     next() { return this.#turn(1) }
     prev() { return this.#turn(-1) }
     async #turn(dir) {
-        // finish the part of the page that is off screen first
-        const room = dir > 0 ? this.viewSize - this.end : this.start
         const from = this.#dragged
         this.#dragged = null
-        // a sideways swipe always means the next page
-        if (!this.#paged || room > 6 && from == null) {
+        // in Pages a tap always changes the page, wherever on it you are;
+        // in Scroll it moves by a screen
+        if (!this.#paged) {
+            const room = dir > 0 ? this.viewSize - this.end : this.start
             if (room < 1) return
             const top = this.start + dir * Math.min(room, this.size * .88)
             const smooth = settings.turn === 'slide' && !matchMedia('(prefers-reduced-motion: reduce)').matches
