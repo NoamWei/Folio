@@ -77,8 +77,13 @@ button:active { opacity: .6; }
 #stage.fade { opacity: 0; }
 #stage foliate-view { display: block; width: 100%; height: 100%; }
 #stage foliate-view::part(head), #stage foliate-view::part(foot) { display: none; }
-folio-pdf { display: block; position: relative; width: 100%; height: 100%; overflow: auto;
-  touch-action: none; overscroll-behavior: contain; scrollbar-width: none; }
+folio-pdf { display: block; position: relative; isolation: isolate; width: 100%; height: 100%; overflow: auto; -webkit-overflow-scrolling: touch;
+  touch-action: pan-x pan-y; overscroll-behavior: contain; scrollbar-width: none; }
+/* see #catch in pdf.js */
+.pdf-catch { position: absolute; inset: 0; z-index: 1; overflow-x: scroll; overflow-y: hidden; scrollbar-width: none; pointer-events: none; }
+.pdf-catch::-webkit-scrollbar { display: none; }
+.pdf-catch::before { content: ""; display: block; width: calc(100% + 1px); height: 1px; }
+.pdf-catch.on { pointer-events: auto; }
 folio-pdf.pinching .pdf-text { visibility: hidden; }
 .pdf-page { overflow: hidden; }
 .pdf-marks { position: absolute; inset: 0; }
